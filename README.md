@@ -127,6 +127,32 @@ Native languages (~99% of exam workloads) execute in Rust + `isolate`; every oth
 
 ---
 
+## For AI Agents (`MCP`, `llms.txt`, `OpenAPI`, `SKILL.md`)
+
+FastJudge0 ships first-class agent discovery and integration files so coding agents, MCP clients, and RLVR pipelines can discover and wire it automatically:
+
+- **LLM Discovery Index:** [`llms.txt`](llms.txt)
+- **OpenAPI 3.1 Schema:** [`openapi.yaml`](openapi.yaml)
+- **Installable Agent Skill:** [`skills/fastjudge0/SKILL.md`](skills/fastjudge0/SKILL.md)
+- **RLVR / GRPO Batch Reward Script:** [`examples/rlvr_batch_eval.py`](examples/rlvr_batch_eval.py)
+- **Zero-dependency Stdio MCP Server:** [`examples/mcp_server.py`](examples/mcp_server.py) (exposes `execute_code` and `execute_test_suite`):
+
+```json
+{
+  "mcpServers": {
+    "fastjudge0": {
+      "command": "python3",
+      "args": ["/path/to/fastjudge0/examples/mcp_server.py"],
+      "env": {
+        "FASTJUDGE0_URL": "http://127.0.0.1:2358"
+      }
+    }
+  }
+}
+```
+
+---
+
 ## Configuration
 
 | Variable | Default | Description |
