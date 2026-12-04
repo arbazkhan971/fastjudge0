@@ -271,6 +271,7 @@ mod tests {
         assert!(tok.starts_with("fj0-"));
         store.put(InternalResult {
             token: tok.clone(),
+            language_id: 71,
             status: Judge0Status::ACCEPTED,
             stdout: Some("ok\n".to_string()),
             stderr: None,
@@ -280,6 +281,8 @@ mod tests {
             wall_time: Some("0.015".to_string()),
             memory: Some(1024),
             exit_code: Some(0),
+            created_at: "2026-12-04T00:00:00.000Z".to_string(),
+            finished_at: "2026-12-04T00:00:00.015Z".to_string(),
         });
         assert_eq!(store.get(&tok).unwrap().stdout.as_deref(), Some("ok\n"));
         assert!(store.delete(&tok));

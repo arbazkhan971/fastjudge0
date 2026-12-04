@@ -69,6 +69,16 @@ impl BoxPool {
         }))
     }
 
+    #[cfg(test)]
+    pub fn empty_for_test(metrics: Arc<Metrics>) -> Arc<Self> {
+        let (tx, rx) = mpsc::channel(1);
+        Arc::new(Self {
+            tx,
+            rx: Mutex::new(rx),
+            metrics,
+        })
+    }
+
     pub async fn acquire(self: &Arc<Self>) -> Result<BoxLease, String> {
         let (box_id, box_dir) = {
             let mut rx = self.rx.lock().await;
@@ -181,9 +191,12 @@ pub struct IsolateRunOpts<'a> {
     pub box_id: u32,
     pub box_dir: &'a Path,
     pub cpu_time_s: f64,
+    pub cpu_extra_time_s: f64,
     pub wall_time_s: f64,
     pub memory_kb: u64,
+    pub stack_kb: u64,
     pub max_procs: u32,
+    pub max_file_size_kb: u64,
     pub stdin_rel: Option<&'a str>,
     pub stdout_rel: Option<&'a str>,
     pub stderr_rel: Option<&'a str>,
@@ -220,16 +233,16 @@ pub async fn run_isolate(opts: IsolateRunOpts<'_>) -> Result<IsolateMeta, String
         "-t",
         &format!("{:.3}", opts.cpu_time_s),
         "-x",
-        "1.0",
+        &format!("{:.3}", opts.cpu_extra_time_s),
         "-w",
         &format!("{:.3}", opts.wall_time_s),
         "-k",
-        "64000",
+        &opts.stack_kb.to_string(),
         &format!("-p{}", opts.max_procs),
         "--cg-timing",
         &format!("--cg-mem={}", opts.memory_kb),
         "-f",
-        "4096",
+        &opts.max_file_size_kb.to_string(),
         "-E",
         "HOME=/tmp",
         "-E",

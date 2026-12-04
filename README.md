@@ -1,6 +1,6 @@
 # FastJudge0
 
-[![CI](https://github.com/arbazkhan971/fastjudge0/actions/workflows/ci.yml/badge.svg)](https://github.com/arbazkhan971/fastjudge0/actions/workflows/ci.yml)
+[![Parity](https://img.shields.io/badge/Judge0%20Parity-24%2F24%20Passed-10b981.svg)](benchmarks/parity_test.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust%20(Tokio%20%2B%20Axum)-orange.svg)](Cargo.toml)
 [![Throughput](https://img.shields.io/badge/Throughput-19%2C729%20subs%2Fmin%20(16%20vCPU)-10b981.svg)](benchmarks/results_c6a_4xlarge.json)
@@ -67,7 +67,7 @@ flowchart LR
    - **Python (`71`):** Compiles AST once inside `isolate`, then `os.fork()`s per test case with strict `RLIMIT_CPU` and wall-time `wait4()` enforcement.
    - **C (`50`), C++ (`54`), SQLite (`82`):** Executes all N cases inside one sandbox against `./a.out` or a fresh `db.sqlite` per case.
 3. **Pre-Warmed `isolate` Box Pool:** Initializes `WORKERS` cgroup v1 boxes on boot (in **~33 ms** total), resetting cgroup limits cleanly and wiping box workspaces in memory instead of spawning `--init`/`--cleanup` cgroup teardown on every test case.
-4. **Full Wire Compatibility + Upstream Proxy:** Implements `/submissions`, `/submissions/batch`, `/submissions/:token`, `DELETE`, `/languages`, and `/workers`, returning terminal verdicts inline on `POST` (valid per Judge0 spec) while transparently proxying unsupported languages (Rust, Go, PHP, Kotlin, TypeScript, etc.) to an optional `UPSTREAM_JUDGE0_URL`.
+4. **Full Judge0 1.13.1 Wire Compatibility + Upstream Proxy:** Implements `/submissions` (both single and `/submissions/batch`), `/submissions/:token` (`GET` & `DELETE`), `/languages` (`/languages/all`, `/languages/:id`), `/statuses`, `/about`, `/config_info`, `/workers`, `?base64_encoded=true|false|1|0`, `?fields=...` (`*` or comma-separated subset), `?authn_token=...` / `X-Auth-Token`, `redirect_stderr_to_stdout`, and per-submission resource limits (`cpu_time_limit`, `cpu_extra_time`, `wall_time_limit`, `memory_limit`, `stack_limit`, `max_processes_and_or_threads`, `max_file_size`), returning terminal verdicts inline on `POST` while transparently proxying unsupported languages to an optional `UPSTREAM_JUDGE0_URL`.
 
 ---
 
@@ -137,6 +137,7 @@ Native languages (~99% of exam workloads) execute in Rust + `isolate`; every oth
 | `BOX_ID_START` | `900` | Starting `isolate` box ID (keep disjoint from Stock Judge0) |
 | `CACHE_DIR` | `/dev/shm/fastjudge0-cache` | Content-addressed compiled binary/`.class` cache directory |
 | `CACHE_MAX_ENTRIES` | `2048` | Max cached programs before FIFO eviction |
+| `BATCH_HARNESS_ENABLED` | `true` | Set `false` for strict per-case `isolate` execution while keeping compile cache + box pool |
 | `TOKEN_TTL_SECS` | `900` | In-memory submission token retention for `GET`/`DELETE` |
 | `MAX_QUEUE_SIZE` | `2000` | Max concurrent in-flight batches before `503` backpressure |
 | `AUTHN_HEADER` / `AUTHN_TOKEN` | `X-Auth-Token` / *(unset)* | Optional shared auth header check |

@@ -5,6 +5,8 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.security.Permission;
+import java.util.Locale;
+import java.util.TimeZone;
 
 /**
  * Multi-case Java runner executed inside a single isolate --cg sandbox.
@@ -71,6 +73,8 @@ public final class BatchRunner {
         final PrintStream origOut = System.out;
         final PrintStream origErr = System.err;
         final InputStream origIn = System.in;
+        final Locale origLocale = Locale.getDefault();
+        final TimeZone origTz = TimeZone.getDefault();
 
         System.setSecurityManager(new SecurityManager() {
             @Override
@@ -108,7 +112,9 @@ public final class BatchRunner {
             final int[] exitHolder = new int[] { 0 };
             final boolean[] fatalVm = new boolean[] { false };
             final boolean[] timedOut = new boolean[] { false };
+            final boolean[] leakedThread = new boolean[] { false };
             final long[] elapsedNs = new long[] { 0 };
+            int threadsBefore = Thread.activeCount();
 
             try (FileInputStream fis = new FileInputStream(inFile);
                  URLClassLoader cl = new URLClassLoader(new URL[] { boxUrl }, platformCl)) {
@@ -160,11 +166,16 @@ public final class BatchRunner {
                 if (runner.isAlive()) {
                     timedOut[0] = true;
                 }
+                if (Thread.activeCount() > threadsBefore) {
+                    leakedThread[0] = true;
+                }
             } catch (Throwable t) {
                 statusHolder[0] = "NZEC";
                 exitHolder[0] = 1;
                 t.printStackTrace(errPs);
             } finally {
+                Locale.setDefault(origLocale);
+                TimeZone.setDefault(origTz);
                 System.setIn(origIn);
                 System.setOut(origOut);
                 System.setErr(origErr);
@@ -172,9 +183,9 @@ public final class BatchRunner {
                 errPs.flush();
             }
 
-            if (timedOut[0]) {
-                // Thread stuck (likely infinite loop / TLE); bail out cleanly so Rust
-                // falls back to strict per-case isolate enforcement for remaining cases.
+            if (timedOut[0] || leakedThread[0]) {
+                // Thread stuck or leaked background worker threads; bail out cleanly
+                // so Rust falls back to strict per-case isolate enforcement.
                 writeBytes(outFile, outCap.toByteArray());
                 writeBytes(errFile, errCap.toByteArray());
                 writeMeta(metaFile, "FALLBACK", 0, wallMs);

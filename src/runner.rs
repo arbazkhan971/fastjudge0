@@ -3,7 +3,10 @@ use crate::config::Config;
 use crate::isolate::{run_isolate, BoxLease, BoxPool, IsolateMeta, IsolateRunOpts};
 use crate::languages::{lookup_native_language, LanguageSpec, NativeKind};
 use crate::metrics::Metrics;
-use crate::types::{judge_status_with_expected, DecodedSubmission, InternalResult, Judge0Status};
+use crate::types::{
+    apply_redirect_stderr, judge_status_with_expected, utc_now_iso, DecodedSubmission,
+    InternalResult, Judge0Status,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -25,11 +28,13 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn internal_error(&self, msg: &str) -> InternalResult {
+    pub fn internal_error(&self, language_id: u32, msg: &str) -> InternalResult {
         self.metrics.internal_errors.fetch_add(1, Ordering::Relaxed);
+        let now = utc_now_iso();
         let tok = TokenStore::new_token();
         let res = InternalResult {
             token: tok,
+            language_id,
             status: Judge0Status::INTERNAL_ERROR,
             stdout: None,
             stderr: None,
@@ -39,6 +44,8 @@ impl Engine {
             wall_time: None,
             memory: None,
             exit_code: None,
+            created_at: now.clone(),
+            finished_at: now,
         };
         self.tokens.put(res.clone());
         res
@@ -60,14 +67,11 @@ impl Engine {
             groups.entry(key).or_default().push(*orig_idx);
         }
 
-        // Lookup by orig_idx -> &DecodedSubmission
         let mut by_orig: BTreeMap<usize, &DecodedSubmission> = BTreeMap::new();
         for (orig_idx, sub) in items {
             by_orig.insert(*orig_idx, sub);
         }
 
-        // Run all unique program groups concurrently on the tokio worker pool;
-        // BoxPool bounds physical sandbox concurrency to cfg.workers.
         let mut futs = Vec::with_capacity(groups.len());
         for ((lang_id, _, _), group_indices) in groups {
             let spec = lookup_native_language(lang_id).expect("native language");
@@ -100,6 +104,7 @@ impl Engine {
         subs: &[DecodedSubmission],
     ) -> Vec<InternalResult> {
         let first = &subs[0];
+        let created_at = utc_now_iso();
 
         // 1. Compiled languages: compile ONCE via content-addressed CompileCache.
         let compiled_dir = if spec.is_compiled {
@@ -111,7 +116,10 @@ impl Engine {
 
             match cache_res {
                 Err(e) => {
-                    return vec![self.internal_error(&format!("compile error: {}", e)); subs.len()];
+                    return vec![
+                        self.internal_error(spec.id, &format!("compile error: {}", e));
+                        subs.len()
+                    ];
                 }
                 Ok((artifact, hit)) => {
                     if hit {
@@ -125,10 +133,12 @@ impl Engine {
                     }
                     match &*artifact {
                         CompileArtifact::CompileError { message } => {
+                            let finished_at = utc_now_iso();
                             return subs
                                 .iter()
                                 .map(|_| InternalResult {
                                     token: TokenStore::new_token(),
+                                    language_id: spec.id,
                                     status: Judge0Status::COMPILATION_ERROR,
                                     stdout: None,
                                     stderr: None,
@@ -138,6 +148,8 @@ impl Engine {
                                     wall_time: None,
                                     memory: None,
                                     exit_code: None,
+                                    created_at: created_at.clone(),
+                                    finished_at: finished_at.clone(),
                                 })
                                 .collect();
                         }
@@ -149,22 +161,26 @@ impl Engine {
             None
         };
 
-        // 2. If >= 2 cases and language supports our fast in-sandbox batch harness,
+        // 2. If >= 2 cases, harness enabled, and language supports multi-case batch harness,
         //    run all cases inside ONE isolate sandbox (falling back per case only if needed).
         let supports_harness = matches!(
             spec.kind,
             NativeKind::Java | NativeKind::Python | NativeKind::C | NativeKind::Cpp | NativeKind::Sql
         );
-        if subs.len() >= 2 && supports_harness && first.command_line_arguments.trim().is_empty() {
+        if self.cfg.batch_harness_enabled
+            && subs.len() >= 2
+            && supports_harness
+            && first.command_line_arguments.trim().is_empty()
+        {
             if let Some(batch_results) = self
-                .try_run_harness_batch(spec, subs, compiled_dir.as_deref())
+                .try_run_harness_batch(spec, subs, compiled_dir.as_deref(), &created_at)
                 .await
             {
                 return batch_results;
             }
         }
 
-        // 3. Single case or fallback languages (Bash/JS): execute per case concurrently
+        // 3. Single case, strict per-case mode, or Bash/JS: execute per case concurrently
         //    across pre-warmed isolate boxes.
         let mut case_futs = Vec::with_capacity(subs.len());
         for sub in subs {
@@ -172,7 +188,8 @@ impl Engine {
             let this = Arc::clone(self);
             let spec_c = spec.clone();
             let sub_c = sub.clone();
-            case_futs.push(async move { this.run_single_case(&spec_c, &sub_c, cd.as_deref()).await });
+            let ca = created_at.clone();
+            case_futs.push(async move { this.run_single_case(&spec_c, &sub_c, cd.as_deref(), &ca).await });
         }
         futures_join_all(case_futs).await
     }
@@ -191,7 +208,6 @@ impl Engine {
             .map_err(|e| format!("write source: {}", e))?;
         let _ = fs::set_permissions(&src_path, fs::Permissions::from_mode(0o644));
 
-        // Compile stdout/stderr captured in box files.
         let cerr_rel = "_compile_err.txt";
         let cout_rel = "_compile_out.txt";
 
@@ -232,15 +248,19 @@ impl Engine {
             box_id: lease.box_id,
             box_dir,
             cpu_time_s: 15.0,
+            cpu_extra_time_s: 1.0,
             wall_time_s: 20.0,
             memory_kb: 512_000,
+            stack_kb: 64_000,
             max_procs: 60,
+            max_file_size_kb: 8192,
             stdin_rel: None,
             stdout_rel: Some(cout_rel),
             stderr_rel: Some(cerr_rel),
-            extra_env: &[
-                ("LD_LIBRARY_PATH", "/usr/local/gcc-9.2.0/lib64:/usr/local/gcc-9.2.0/lib"),
-            ],
+            extra_env: &[(
+                "LD_LIBRARY_PATH",
+                "/usr/local/gcc-9.2.0/lib64:/usr/local/gcc-9.2.0/lib",
+            )],
             argv: &argv_refs,
         })
         .await;
@@ -285,7 +305,6 @@ impl Engine {
             return Ok((CompileArtifact::CompileError { message: combined }, true));
         }
 
-        // Persist compiled artifacts (excluding source & temporary compiler outputs) in /dev/shm.
         let dest = self.compile_cache.artifact_dir(cache_key);
         let tmp_dest = dest.with_extension("tmp");
         let _ = fs::remove_dir_all(&tmp_dest);
@@ -309,11 +328,9 @@ impl Engine {
         }
         let _ = fs::set_permissions(&tmp_dest, fs::Permissions::from_mode(0o755));
         if fs::rename(&tmp_dest, &dest).is_err() {
-            // Another racer may have finished simultaneously.
             let _ = fs::remove_dir_all(&tmp_dest);
         }
 
-        let _ = owned_argv.len();
         Ok((CompileArtifact::Success { dir: dest }, true))
     }
 
@@ -322,6 +339,7 @@ impl Engine {
         spec: &LanguageSpec,
         subs: &[DecodedSubmission],
         compiled_dir: Option<&Path>,
+        created_at: &str,
     ) -> Option<Vec<InternalResult>> {
         let mut lease = self.pool.acquire().await.ok()?;
         let box_dir = &lease.box_dir;
@@ -346,7 +364,6 @@ impl Engine {
             if copy_dir_files(cdir, box_dir).is_err() {
                 return None;
             }
-            // Ensure executables keep +x.
             if fs::metadata(box_dir.join("a.out")).is_ok() {
                 let _ = fs::set_permissions(box_dir.join("a.out"), fs::Permissions::from_mode(0o755));
             }
@@ -359,12 +376,24 @@ impl Engine {
         }
 
         let per_cpu = subs.iter().map(|s| s.cpu_time_limit).fold(5.0f64, f64::max);
+        let per_extra = subs.iter().map(|s| s.cpu_extra_time).fold(1.0f64, f64::max);
         let per_wall = subs.iter().map(|s| s.wall_time_limit).fold(10.0f64, f64::max);
         let max_mem = subs
             .iter()
             .map(|s| s.memory_limit_kb)
             .max()
             .unwrap_or(128_000);
+        let max_stack = subs
+            .iter()
+            .map(|s| s.stack_limit_kb)
+            .max()
+            .unwrap_or(64_000);
+        let max_fsize = subs
+            .iter()
+            .map(|s| s.max_file_size_kb)
+            .max()
+            .unwrap_or(4096);
+        let req_procs = subs.iter().map(|s| s.max_procs).max().unwrap_or(60);
 
         let n_str = subs.len().to_string();
         let per_wall_ms = ((per_wall * 1000.0) as u64).to_string();
@@ -377,8 +406,6 @@ impl Engine {
 
         let (argv_owned, max_procs): (Vec<String>, u32) = match spec.kind {
             NativeKind::Java => {
-                // Give BatchRunner sufficient JVM headroom; OOM inside student code traps
-                // via FALLBACK and re-runs individually at exact requested memory_limit.
                 box_mem = max_mem.max(262_144);
                 agg_wall = (subs.len() as f64 * per_wall + 2.0).min(45.0);
                 (
@@ -397,7 +424,7 @@ impl Engine {
                         n_str,
                         per_wall_ms,
                     ],
-                    80,
+                    req_procs.max(80),
                 )
             }
             NativeKind::Python => (
@@ -411,7 +438,7 @@ impl Engine {
                     cpu_s_str,
                     wall_s_str,
                 ],
-                60,
+                req_procs,
             ),
             NativeKind::C | NativeKind::Cpp => (
                 vec![
@@ -425,7 +452,7 @@ impl Engine {
                     cpu_s_str,
                     wall_s_str,
                 ],
-                60,
+                req_procs,
             ),
             NativeKind::Sql => (
                 vec![
@@ -439,7 +466,7 @@ impl Engine {
                     cpu_s_str,
                     wall_s_str,
                 ],
-                60,
+                req_procs,
             ),
             _ => return None,
         };
@@ -449,15 +476,19 @@ impl Engine {
             box_id: lease.box_id,
             box_dir,
             cpu_time_s: agg_cpu,
+            cpu_extra_time_s: per_extra,
             wall_time_s: agg_wall,
             memory_kb: box_mem,
+            stack_kb: max_stack,
             max_procs,
+            max_file_size_kb: max_fsize.max(8192),
             stdin_rel: None,
             stdout_rel: Some("_harness_out.txt"),
             stderr_rel: Some("_harness_err.txt"),
-            extra_env: &[
-                ("LD_LIBRARY_PATH", "/usr/local/gcc-9.2.0/lib64:/usr/local/gcc-9.2.0/lib"),
-            ],
+            extra_env: &[(
+                "LD_LIBRARY_PATH",
+                "/usr/local/gcc-9.2.0/lib64:/usr/local/gcc-9.2.0/lib",
+            )],
             argv: &argv_refs,
         })
         .await;
@@ -472,6 +503,7 @@ impl Engine {
 
         let mut results: Vec<Option<InternalResult>> = vec![None; subs.len()];
         let mut fallback_indices = Vec::new();
+        let finished_at = utc_now_iso();
 
         for (i, sub) in subs.iter().enumerate() {
             let meta_path = out_dir.join(format!("meta_{}.txt", i));
@@ -487,8 +519,11 @@ impl Engine {
 
             let stdout_raw = fs::read(out_dir.join(format!("out_{}.bin", i))).unwrap_or_default();
             let stderr_raw = fs::read(out_dir.join(format!("err_{}.bin", i))).unwrap_or_default();
-            let stdout_str = String::from_utf8_lossy(&stdout_raw).into_owned();
-            let stderr_str = String::from_utf8_lossy(&stderr_raw).into_owned();
+            let (stdout_str, stderr_str) = apply_redirect_stderr(
+                String::from_utf8_lossy(&stdout_raw).into_owned(),
+                String::from_utf8_lossy(&stderr_raw).into_owned(),
+                sub.redirect_stderr_to_stdout,
+            );
 
             let exec_status = match parsed.status.as_str() {
                 "OK" => Judge0Status::ACCEPTED,
@@ -513,6 +548,7 @@ impl Engine {
 
             results[i] = Some(InternalResult {
                 token: TokenStore::new_token(),
+                language_id: spec.id,
                 status: final_status,
                 stdout: if stdout_str.is_empty() {
                     None
@@ -530,10 +566,11 @@ impl Engine {
                 wall_time: Some(format!("{:.3}", (wall_ms as f64) / 1000.0)),
                 memory: Some(mem_kb),
                 exit_code: Some(parsed.exit),
+                created_at: created_at.to_string(),
+                finished_at: finished_at.clone(),
             });
         }
 
-        // Drop batch box lease BEFORE running per-case fallback so workers can be reused.
         drop(lease);
 
         if !fallback_indices.is_empty() {
@@ -547,8 +584,9 @@ impl Engine {
                 let this = Arc::clone(self);
                 let spec_c = spec.clone();
                 let cd_c = cd_owned.clone();
+                let ca = created_at.to_string();
                 fb_futs.push(async move {
-                    let r = this.run_single_case(&spec_c, &sub, cd_c.as_deref()).await;
+                    let r = this.run_single_case(&spec_c, &sub, cd_c.as_deref(), &ca).await;
                     (idx, r)
                 });
             }
@@ -565,16 +603,17 @@ impl Engine {
         spec: &LanguageSpec,
         sub: &DecodedSubmission,
         compiled_dir: Option<&Path>,
+        created_at: &str,
     ) -> InternalResult {
         let mut lease: BoxLease = match self.pool.acquire().await {
             Ok(l) => l,
-            Err(e) => return self.internal_error(&e),
+            Err(e) => return self.internal_error(spec.id, &e),
         };
         let box_dir = &lease.box_dir;
 
         if let Some(cdir) = compiled_dir {
             if let Err(e) = copy_dir_files(cdir, box_dir) {
-                return self.internal_error(&format!("copy compiled artifacts: {}", e));
+                return self.internal_error(spec.id, &format!("copy compiled artifacts: {}", e));
             }
             if fs::metadata(box_dir.join("a.out")).is_ok() {
                 let _ = fs::set_permissions(box_dir.join("a.out"), fs::Permissions::from_mode(0o755));
@@ -582,7 +621,7 @@ impl Engine {
         } else {
             let src_path = box_dir.join(spec.source_file);
             if let Err(e) = fs::write(&src_path, sub.source_code.as_bytes()) {
-                return self.internal_error(&format!("write source: {}", e));
+                return self.internal_error(spec.id, &format!("write source: {}", e));
             }
             let _ = fs::set_permissions(&src_path, fs::Permissions::from_mode(0o644));
         }
@@ -591,7 +630,7 @@ impl Engine {
         let out_rel = "_stdout.txt";
         let err_rel = "_stderr.txt";
         if let Err(e) = fs::write(box_dir.join(in_rel), sub.stdin.as_bytes()) {
-            return self.internal_error(&format!("write stdin: {}", e));
+            return self.internal_error(spec.id, &format!("write stdin: {}", e));
         }
         let _ = fs::set_permissions(box_dir.join(in_rel), fs::Permissions::from_mode(0o644));
 
@@ -645,10 +684,7 @@ impl Engine {
             NativeKind::Sql => {
                 let _ = fs::remove_file(box_dir.join("db.sqlite"));
                 (
-                    vec![
-                        "/usr/bin/sqlite3".to_string(),
-                        "db.sqlite".to_string(),
-                    ],
+                    vec!["/usr/bin/sqlite3".to_string(), "db.sqlite".to_string()],
                     spec.source_file,
                 )
             }
@@ -659,15 +695,19 @@ impl Engine {
             box_id: lease.box_id,
             box_dir,
             cpu_time_s: sub.cpu_time_limit,
+            cpu_extra_time_s: sub.cpu_extra_time,
             wall_time_s: sub.wall_time_limit,
             memory_kb: sub.memory_limit_kb,
-            max_procs: 60,
+            stack_kb: sub.stack_limit_kb,
+            max_procs: sub.max_procs,
+            max_file_size_kb: sub.max_file_size_kb,
             stdin_rel: Some(stdin_choice),
             stdout_rel: Some(out_rel),
             stderr_rel: Some(err_rel),
-            extra_env: &[
-                ("LD_LIBRARY_PATH", "/usr/local/gcc-9.2.0/lib64:/usr/local/gcc-9.2.0/lib"),
-            ],
+            extra_env: &[(
+                "LD_LIBRARY_PATH",
+                "/usr/local/gcc-9.2.0/lib64:/usr/local/gcc-9.2.0/lib",
+            )],
             argv: &argv_refs,
         })
         .await
@@ -675,14 +715,17 @@ impl Engine {
             Ok(m) => m,
             Err(e) => {
                 lease.dirty_reinit = true;
-                return self.internal_error(&e);
+                return self.internal_error(spec.id, &e);
             }
         };
 
         let stdout_raw = fs::read(box_dir.join(out_rel)).unwrap_or_default();
         let stderr_raw = fs::read(box_dir.join(err_rel)).unwrap_or_default();
-        let stdout_str = String::from_utf8_lossy(&stdout_raw).into_owned();
-        let stderr_str = String::from_utf8_lossy(&stderr_raw).into_owned();
+        let (stdout_str, stderr_str) = apply_redirect_stderr(
+            String::from_utf8_lossy(&stdout_raw).into_owned(),
+            String::from_utf8_lossy(&stderr_raw).into_owned(),
+            sub.redirect_stderr_to_stdout,
+        );
 
         let exec_status = map_isolate_status(&meta);
         let final_status =
@@ -690,6 +733,7 @@ impl Engine {
 
         InternalResult {
             token: TokenStore::new_token(),
+            language_id: spec.id,
             status: final_status,
             stdout: if stdout_str.is_empty() {
                 None
@@ -707,6 +751,8 @@ impl Engine {
             wall_time: Some(format!("{:.3}", meta.wall_s)),
             memory: Some(meta.cg_mem_kb),
             exit_code: meta.exit_code,
+            created_at: created_at.to_string(),
+            finished_at: utc_now_iso(),
         }
     }
 }

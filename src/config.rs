@@ -15,9 +15,21 @@ pub struct Config {
     pub authz_token: String,
     pub upstream_judge0_url: Option<String>,
     pub max_queue_size: usize,
+    pub batch_harness_enabled: bool,
     pub default_cpu_limit: f64,
     pub default_wall_limit: f64,
     pub default_memory_kb: u64,
+}
+
+fn env_bool(key: &str, default: bool) -> bool {
+    match env::var(key) {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => true,
+            "false" | "0" | "no" => false,
+            _ => default,
+        },
+        Err(_) => default,
+    }
 }
 
 impl Config {
@@ -67,6 +79,7 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(2000),
+            batch_harness_enabled: env_bool("BATCH_HARNESS_ENABLED", true),
             default_cpu_limit: env::var("CPU_TIME_LIMIT")
                 .ok()
                 .and_then(|v| v.parse().ok())

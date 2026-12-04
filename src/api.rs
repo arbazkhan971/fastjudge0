@@ -1,11 +1,14 @@
 use crate::languages::{lookup_native_language, native_languages_json};
 use crate::runner::Engine;
-use crate::types::{InternalResult, SubmissionRequest, SubmissionResultWire};
+use crate::types::{
+    all_statuses_json, de_opt_bool_flexible, InternalResult, SubmissionRequest,
+    SubmissionResultWire,
+};
 use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -15,12 +18,16 @@ use std::time::Instant;
 
 #[derive(Deserialize)]
 pub struct QueryOpts {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_opt_bool_flexible")]
     pub base64_encoded: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_opt_bool_flexible")]
     pub wait: Option<bool>,
     #[serde(default)]
     pub tokens: Option<String>,
+    #[serde(default)]
+    pub fields: Option<String>,
+    #[serde(default)]
+    pub authn_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -30,11 +37,18 @@ pub struct BatchSubmitBody {
 
 pub fn build_router(engine: Arc<Engine>) -> Router {
     let protected = Router::new()
-        .route("/submissions/batch", post(submit_batch).get(get_batch))
-        .route("/submissions", post(submit_single))
-        .route("/submissions/", post(submit_single))
+        .route("/submissions/batch", get(get_batch).post(submit_batch))
+        .route("/submissions/batch/", get(get_batch).post(submit_batch))
+        .route("/submissions", axum::routing::post(submit_single))
+        .route("/submissions/", axum::routing::post(submit_single))
         .route("/submissions/:token", get(get_single).delete(delete_single))
         .route("/languages", get(list_languages))
+        .route("/languages/", get(list_languages))
+        .route("/languages/all", get(list_languages))
+        .route("/languages/:id", get(get_language))
+        .route("/statuses", get(list_statuses))
+        .route("/about", get(about))
+        .route("/config_info", get(config_info))
         .route("/workers", get(list_workers))
         .route("/metrics", get(get_metrics))
         .layer(middleware::from_fn_with_state(
@@ -50,16 +64,18 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
 
 async fn auth_middleware(
     State(engine): State<Arc<Engine>>,
+    Query(q): Query<QueryOpts>,
     headers: HeaderMap,
     req: Request,
     next: Next,
 ) -> Response {
     if !engine.cfg.authn_token.is_empty() {
-        let supplied = headers
+        let header_tok = headers
             .get(&engine.cfg.authn_header)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        if supplied != engine.cfg.authn_token {
+        let query_tok = q.authn_token.as_deref().unwrap_or("");
+        if header_tok != engine.cfg.authn_token && query_tok != engine.cfg.authn_token {
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({"error": "Authentication failed"})),
@@ -74,6 +90,42 @@ async fn healthz() -> impl IntoResponse {
     Json(serde_json::json!({"status": "ok", "engine": "fastjudge0-rust"}))
 }
 
+async fn about() -> impl IntoResponse {
+    Json(serde_json::json!({
+        "version": "1.13.1-fastjudge0",
+        "homepage": "https://github.com/arbazkhan971/fastjudge0",
+        "source_code": "https://github.com/arbazkhan971/fastjudge0",
+        "maintainer": "FastJudge0 Contributors",
+        "engine": "fastjudge0-rust"
+    }))
+}
+
+async fn config_info(State(engine): State<Arc<Engine>>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "maintenance_mode": false,
+        "enable_wait_result": true,
+        "enable_compiler_options": true,
+        "enable_command_line_arguments": true,
+        "enable_submission_delete": true,
+        "max_queue_size": engine.cfg.max_queue_size,
+        "cpu_time_limit": engine.cfg.default_cpu_limit,
+        "cpu_extra_time": 1.0,
+        "wall_time_limit": engine.cfg.default_wall_limit,
+        "memory_limit": engine.cfg.default_memory_kb,
+        "stack_limit": 64000,
+        "max_processes_and_or_threads": 60,
+        "max_file_size": 4096,
+        "number_of_runs": 1,
+        "redirect_stderr_to_stdout": false,
+        "workers": engine.cfg.workers,
+        "batch_harness_enabled": engine.cfg.batch_harness_enabled
+    }))
+}
+
+async fn list_statuses() -> impl IntoResponse {
+    Json(all_statuses_json())
+}
+
 async fn get_metrics(State(engine): State<Arc<Engine>>) -> impl IntoResponse {
     Json(engine.metrics.snapshot(engine.cfg.workers))
 }
@@ -81,10 +133,7 @@ async fn get_metrics(State(engine): State<Arc<Engine>>) -> impl IntoResponse {
 async fn list_workers(State(engine): State<Arc<Engine>>) -> impl IntoResponse {
     let total = engine.cfg.workers;
     let active = engine.metrics.active_workers.load(Ordering::Relaxed);
-    let queued = engine
-        .metrics
-        .in_flight_batches
-        .load(Ordering::Relaxed);
+    let queued = engine.metrics.in_flight_batches.load(Ordering::Relaxed);
     Json(serde_json::json!([{
         "queue": "fastjudge0",
         "size": queued,
@@ -113,6 +162,39 @@ async fn list_languages(State(engine): State<Arc<Engine>>, headers: HeaderMap) -
     Json(native_languages_json()).into_response()
 }
 
+async fn get_language(
+    State(engine): State<Arc<Engine>>,
+    AxumPath(id): AxumPath<u32>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(spec) = lookup_native_language(id) {
+        return Json(serde_json::json!({
+            "id": spec.id,
+            "name": spec.name,
+            "source_file": spec.source_file,
+            "is_archived": false
+        }))
+        .into_response();
+    }
+    if let Some(upstream) = &engine.cfg.upstream_judge0_url {
+        let mut req = engine.http.get(format!("{}/languages/{}", upstream, id));
+        if let Some(v) = headers.get(&engine.cfg.authn_header) {
+            req = req.header(&engine.cfg.authn_header, v);
+        }
+        if let Ok(resp) = req.send().await {
+            let st = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                return (st, Json(val)).into_response();
+            }
+        }
+    }
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({"error": format!("Language {} not found", id)})),
+    )
+        .into_response()
+}
+
 async fn submit_single(
     State(engine): State<Arc<Engine>>,
     Query(q): Query<QueryOpts>,
@@ -121,6 +203,14 @@ async fn submit_single(
 ) -> Response {
     let b64 = q.base64_encoded.unwrap_or(false);
     let _ = q.wait;
+
+    if engine.metrics.in_flight_batches.load(Ordering::Relaxed) >= engine.cfg.max_queue_size {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "queue is full"})),
+        )
+            .into_response();
+    }
 
     if lookup_native_language(req_body.language_id).is_none() {
         return proxy_single_submit(&engine, b64, headers, &req_body).await;
@@ -143,13 +233,6 @@ async fn submit_single(
     };
 
     let t0 = Instant::now();
-    if engine.metrics.in_flight_batches.load(Ordering::Relaxed) >= engine.cfg.max_queue_size {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"error": "queue full"})),
-        )
-            .into_response();
-    }
     engine.metrics.total_submissions.fetch_add(1, Ordering::Relaxed);
     engine.metrics.total_batches.fetch_add(1, Ordering::Relaxed);
     engine.metrics.in_flight_batches.fetch_add(1, Ordering::Relaxed);
@@ -163,7 +246,11 @@ async fn submit_single(
         .record_batch_latency_ms(t0.elapsed().as_secs_f64() * 1000.0);
 
     let res = slots[0].take().unwrap();
-    (StatusCode::CREATED, Json(res.to_wire(b64))).into_response()
+    (
+        StatusCode::CREATED,
+        Json(res.to_wire_value(b64, q.fields.as_deref())),
+    )
+        .into_response()
 }
 
 async fn submit_batch(
@@ -174,7 +261,15 @@ async fn submit_batch(
 ) -> Response {
     let b64 = q.base64_encoded.unwrap_or(false);
     if body.submissions.is_empty() {
-        return (StatusCode::CREATED, Json(Vec::<SubmissionResultWire>::new())).into_response();
+        return (StatusCode::CREATED, Json(Vec::<serde_json::Value>::new())).into_response();
+    }
+
+    if engine.metrics.in_flight_batches.load(Ordering::Relaxed) >= engine.cfg.max_queue_size {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "queue is full"})),
+        )
+            .into_response();
     }
 
     let t0 = Instant::now();
@@ -213,15 +308,15 @@ async fn submit_batch(
     }
 
     let mut slots: Vec<Option<InternalResult>> = vec![None; total];
-    let mut wire_slots: Vec<Option<SubmissionResultWire>> = vec![None; total];
+    let mut wire_slots: Vec<Option<serde_json::Value>> = vec![None; total];
+    let fields_opt = q.fields.as_deref();
 
     if upstream_items.is_empty() {
         engine.execute_native_batch(&native_items, &mut slots).await;
         for (i, s) in slots.into_iter().enumerate() {
-            wire_slots[i] = s.map(|r| r.to_wire(b64));
+            wire_slots[i] = s.map(|r| r.to_wire_value(b64, fields_opt));
         }
     } else {
-        // Execute native items locally and proxy rare-language items concurrently.
         let up_fut = proxy_batch_submit(&engine, b64, headers, &upstream_items);
         let (_, up_res) = tokio::join!(
             engine.execute_native_batch(&native_items, &mut slots),
@@ -229,13 +324,13 @@ async fn submit_batch(
         );
         for (i, s) in slots.into_iter().enumerate() {
             if let Some(r) = s {
-                wire_slots[i] = Some(r.to_wire(b64));
+                wire_slots[i] = Some(r.to_wire_value(b64, fields_opt));
             }
         }
         match up_res {
             Ok(pairs) => {
                 for (orig_idx, w) in pairs {
-                    wire_slots[orig_idx] = Some(w);
+                    wire_slots[orig_idx] = Some(serde_json::to_value(w).unwrap());
                 }
             }
             Err((status, val)) => {
@@ -250,7 +345,7 @@ async fn submit_batch(
         .metrics
         .record_batch_latency_ms(t0.elapsed().as_secs_f64() * 1000.0);
 
-    let out: Vec<SubmissionResultWire> = wire_slots.into_iter().flatten().collect();
+    let out: Vec<serde_json::Value> = wire_slots.into_iter().flatten().collect();
     (StatusCode::CREATED, Json(out)).into_response()
 }
 
@@ -263,7 +358,7 @@ async fn get_single(
     let b64 = q.base64_encoded.unwrap_or(false);
     if token.starts_with("fj0-") {
         if let Some(res) = engine.tokens.get(&token) {
-            return Json(res.to_wire(b64)).into_response();
+            return Json(res.to_wire_value(b64, q.fields.as_deref())).into_response();
         }
         return (
             StatusCode::NOT_FOUND,
@@ -273,7 +368,11 @@ async fn get_single(
     }
 
     if let Some(upstream) = &engine.cfg.upstream_judge0_url {
-        let url = format!("{}/submissions/{}?base64_encoded={}", upstream, token, b64);
+        let mut url = format!("{}/submissions/{}?base64_encoded={}", upstream, token, b64);
+        if let Some(f) = &q.fields {
+            url.push_str("&fields=");
+            url.push_str(f);
+        }
         let mut req = engine.http.get(url);
         if let Some(v) = headers.get(&engine.cfg.authn_header) {
             req = req.header(&engine.cfg.authn_header, v);
@@ -308,14 +407,12 @@ async fn get_batch(
 
     let mut out_map: HashMap<String, serde_json::Value> = HashMap::with_capacity(tok_list.len());
     let mut upstream_tokens = Vec::new();
+    let fields_opt = q.fields.as_deref();
 
     for tok in &tok_list {
         if tok.starts_with("fj0-") {
             if let Some(res) = engine.tokens.get(tok) {
-                out_map.insert(
-                    tok.to_string(),
-                    serde_json::to_value(res.to_wire(b64)).unwrap(),
-                );
+                out_map.insert(tok.to_string(), res.to_wire_value(b64, fields_opt));
             }
         } else {
             upstream_tokens.push(*tok);
@@ -324,12 +421,16 @@ async fn get_batch(
 
     if !upstream_tokens.is_empty() {
         if let Some(upstream) = &engine.cfg.upstream_judge0_url {
-            let url = format!(
+            let mut url = format!(
                 "{}/submissions/batch?tokens={}&base64_encoded={}",
                 upstream,
                 upstream_tokens.join(","),
                 b64
             );
+            if let Some(f) = fields_opt {
+                url.push_str("&fields=");
+                url.push_str(f);
+            }
             let mut req = engine.http.get(url);
             if let Some(v) = headers.get(&engine.cfg.authn_header) {
                 req = req.header(&engine.cfg.authn_header, v);
@@ -481,8 +582,6 @@ async fn proxy_batch_submit(
         )
     })?;
 
-    // Map upstream receipt tokens back; if upstream returned queued tokens, return stub In Queue status
-    // so LINEUPX-BE-GO polls GET /submissions/batch?tokens=... seamlessly via FastJudge0's proxy!
     let mut out = Vec::with_capacity(items.len());
     for ((orig_idx, _), rec) in items.iter().zip(receipts) {
         if let Ok(wire) = serde_json::from_value::<SubmissionResultWire>(rec.clone()) {
@@ -511,4 +610,204 @@ async fn proxy_batch_submit(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::{CompileCache, TokenStore};
+    use crate::config::Config;
+    use crate::isolate::BoxPool;
+    use crate::metrics::Metrics;
+    use crate::types::Judge0Status;
+
+    async fn spawn_test_server(auth_tok: &str, max_queue: usize) -> (String, Arc<Engine>) {
+        let metrics = Arc::new(Metrics::new());
+        let cache_dir =
+            std::env::temp_dir().join(format!("fj0-api-test-{}", uuid::Uuid::new_v4()));
+        let engine = Arc::new(Engine {
+            cfg: Config {
+                bind_addr: "127.0.0.1".into(),
+                port: 0,
+                workers: 4,
+                box_id_start: 900,
+                cache_dir: cache_dir.to_string_lossy().into_owned(),
+                cache_max_entries: 16,
+                token_ttl_secs: 60,
+                authn_header: "X-Auth-Token".into(),
+                authn_token: auth_tok.into(),
+                authz_header: "X-Auth-User".into(),
+                authz_token: String::new(),
+                upstream_judge0_url: None,
+                max_queue_size: max_queue,
+                batch_harness_enabled: true,
+                default_cpu_limit: 5.0,
+                default_wall_limit: 10.0,
+                default_memory_kb: 128_000,
+            },
+            pool: BoxPool::empty_for_test(Arc::clone(&metrics)),
+            compile_cache: Arc::new(CompileCache::new(cache_dir.to_str().unwrap(), 16)),
+            tokens: Arc::new(TokenStore::new(60)),
+            metrics,
+            http: reqwest::Client::new(),
+        });
+
+        let app = build_router(Arc::clone(&engine));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{}", addr), engine)
+    }
+
+    #[tokio::test]
+    async fn wire_compatibility_endpoints_and_filtering() {
+        let (base, engine) = spawn_test_server("secret123", 10).await;
+        let client = reqwest::Client::new();
+
+        // Healthz exempt from auth
+        let hz = client.get(format!("{}/healthz", base)).send().await.unwrap();
+        assert_eq!(hz.status(), 200);
+
+        // Unauthorized without token
+        let unauth = client
+            .get(format!("{}/statuses", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), 401);
+
+        // Authorized via header + /statuses check
+        let st = client
+            .get(format!("{}/statuses", base))
+            .header("X-Auth-Token", "secret123")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(st.status(), 200);
+        let arr: Vec<serde_json::Value> = st.json().await.unwrap();
+        assert_eq!(arr.len(), 13);
+
+        // Authorized via query ?authn_token= + /languages/62 + /about + /config_info
+        let lang = client
+            .get(format!("{}/languages/62?authn_token=secret123", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(lang.status(), 200);
+        let lj: serde_json::Value = lang.json().await.unwrap();
+        assert_eq!(lj["name"], "Java (OpenJDK 13.0.1)");
+
+        let lang404 = client
+            .get(format!("{}/languages/999?authn_token=secret123", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(lang404.status(), 404);
+
+        assert_eq!(
+            client
+                .get(format!("{}/about", base))
+                .header("X-Auth-Token", "secret123")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .get(format!("{}/config_info", base))
+                .header("X-Auth-Token", "secret123")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+
+        // Populate TokenStore and verify base64_encoded=1 / false / fields / batch GET / DELETE
+        engine.tokens.put(InternalResult {
+            token: "fj0-tok-1".into(),
+            language_id: 71,
+            status: Judge0Status::ACCEPTED,
+            stdout: Some("42\n".into()),
+            stderr: None,
+            compile_output: None,
+            message: None,
+            time: Some("0.012".into()),
+            wall_time: Some("0.015".into()),
+            memory: Some(3200),
+            exit_code: Some(0),
+            created_at: "2026-12-04T00:00:00.000Z".into(),
+            finished_at: "2026-12-04T00:00:00.015Z".into(),
+        });
+
+        let get_b64_1: serde_json::Value = client
+            .get(format!(
+                "{}/submissions/fj0-tok-1?base64_encoded=1&fields=stdout,status",
+                base
+            ))
+            .header("X-Auth-Token", "secret123")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(get_b64_1["stdout"], "NDIK");
+        assert_eq!(get_b64_1["status"]["id"], 3);
+        assert!(get_b64_1.get("token").is_none());
+
+        let batch_get: serde_json::Value = client
+            .get(format!(
+                "{}/submissions/batch/?tokens=fj0-tok-1&base64_encoded=false&fields=*",
+                base
+            ))
+            .header("X-Auth-Token", "secret123")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(batch_get["submissions"][0]["stdout"], "42\n");
+        assert_eq!(batch_get["submissions"][0]["language_id"], 71);
+
+        let del_resp = client
+            .delete(format!("{}/submissions/fj0-tok-1", base))
+            .header("X-Auth-Token", "secret123")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), 200);
+        let missing = client
+            .get(format!("{}/submissions/fj0-tok-1", base))
+            .header("X-Auth-Token", "secret123")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), 404);
+
+        // Queue backpressure 503 check on both single and batch submit
+        engine.metrics.in_flight_batches.store(10, Ordering::Relaxed);
+        let full_single = client
+            .post(format!("{}/submissions/", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({"language_id": 71, "source_code": "print(1)"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(full_single.status(), 503);
+
+        let full_batch = client
+            .post(format!("{}/submissions/batch", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({"submissions": [{"language_id": 71, "source_code": "print(1)"}]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(full_batch.status(), 503);
+    }
 }
