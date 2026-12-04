@@ -2,6 +2,11 @@
 
 All notable changes to FastJudge0 are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.1] - 2026-12-04
+
+### Fixed
+- Extract `mcp-publisher` from upstream `.tar.gz` release archive in `.github/workflows/release.yml` so tagged releases automatically publish `io.github.arbazkhan971/fastjudge0` to `registry.modelcontextprotocol.io`.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

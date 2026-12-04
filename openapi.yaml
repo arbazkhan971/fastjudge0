@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FastJudge0 API
-  version: 0.3.0
+  version: 0.3.1
   description: >
     Drop-in, Judge0 1.13.1-compatible sandboxed code execution engine in Rust
     with native Streamable HTTP MCP (/mcp), A2A Agent Card (/.well-known/agent-card.json),

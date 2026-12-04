@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "fastjudge0-mcp", "version": "0.3.0"}
+SERVER_INFO = {"name": "fastjudge0-mcp", "version": "0.3.1"}
 
 
 def base_url() -> str:
