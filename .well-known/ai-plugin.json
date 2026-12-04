@@ -1,0 +1,14 @@
+{
+  "schema_version": "v1",
+  "name_for_human": "FastJudge0",
+  "name_for_model": "fastjudge0",
+  "description_for_human": "High-throughput Judge0-compatible sandboxed code execution engine in Rust.",
+  "description_for_model": "Execute and unit-test untrusted Python, Java, C++, C, SQL, JavaScript, or Bash code inside isolated Linux cgroup sandboxes. Use POST /submissions/batch for multi-case grading or POST /mcp for MCP JSON-RPC tools.",
+  "auth": {
+    "type": "none"
+  },
+  "api": {
+    "type": "openapi",
+    "url": "/openapi.yaml"
+  }
+}

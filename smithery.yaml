@@ -1,0 +1,22 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      fastjudge0Url:
+        type: string
+        default: "http://127.0.0.1:2358"
+        description: "Base URL of the FastJudge0 server"
+      fastjudge0Token:
+        type: string
+        default: ""
+        description: "Optional X-Auth-Token header"
+  commandFunction: |-
+    (config) => ({
+      command: "python3",
+      args: ["examples/mcp_server.py"],
+      env: {
+        FASTJUDGE0_URL: config.fastjudge0Url || "http://127.0.0.1:2358",
+        FASTJUDGE0_TOKEN: config.fastjudge0Token || ""
+      }
+    })

@@ -1,0 +1,35 @@
+{
+  "name": "FastJudge0",
+  "description": "High-throughput Judge0-compatible code execution sandbox in Rust (19,729 test cases/min on a single 16-vCPU VM using Linux isolate --cg).",
+  "url": "https://github.com/arbazkhan971/fastjudge0",
+  "version": "0.2.0",
+  "documentationUrl": "https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/llms-full.txt",
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false,
+    "stateTransitionHistory": false
+  },
+  "interfaces": {
+    "mcp_streamable_http": "/mcp",
+    "openapi": "/openapi.yaml",
+    "llms_txt": "/llms.txt",
+    "llms_full_txt": "/llms-full.txt",
+    "judge0_rest": "/submissions/batch"
+  },
+  "defaultInputModes": ["application/json"],
+  "defaultOutputModes": ["application/json"],
+  "skills": [
+    {
+      "id": "execute_code",
+      "name": "Execute Untrusted Code",
+      "description": "Compile and run Python, Java, C++, C, SQLite, Node.js, or Bash inside an isolate --cg sandbox with optional expected_output check.",
+      "tags": ["sandbox", "code-execution", "python", "java", "cpp", "c", "sql", "judge0"]
+    },
+    {
+      "id": "execute_test_suite",
+      "name": "Grade Multi-Case Test Suite",
+      "description": "Compile once and execute N unit-test stdin/expected_output cases in one batch for RLVR reward evaluation or coding assessments.",
+      "tags": ["rlvr", "unit-tests", "benchmark", "batch-grading"]
+    }
+  ]
+}

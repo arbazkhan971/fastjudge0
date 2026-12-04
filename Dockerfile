@@ -1,8 +1,10 @@
 FROM rust:alpine AS builder
 RUN apk add --no-cache musl-dev
 WORKDIR /src
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
+COPY llms.txt llms-full.txt openapi.yaml ./
+COPY .well-known ./.well-known
 COPY src ./src
 RUN touch src/main.rs && cargo build --release
 

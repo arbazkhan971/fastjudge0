@@ -1,14 +1,15 @@
 use crate::languages::{lookup_native_language, native_languages_json};
+use crate::mcp::handle_mcp_http;
 use crate::runner::Engine;
 use crate::types::{
     all_statuses_json, de_opt_bool_flexible, InternalResult, SubmissionRequest,
     SubmissionResultWire,
 };
 use axum::extract::{Path as AxumPath, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -37,10 +38,11 @@ pub struct BatchSubmitBody {
 
 pub fn build_router(engine: Arc<Engine>) -> Router {
     let protected = Router::new()
+        .route("/mcp", post(handle_mcp_http))
         .route("/submissions/batch", get(get_batch).post(submit_batch))
         .route("/submissions/batch/", get(get_batch).post(submit_batch))
-        .route("/submissions", axum::routing::post(submit_single))
-        .route("/submissions/", axum::routing::post(submit_single))
+        .route("/submissions", post(submit_single))
+        .route("/submissions/", post(submit_single))
         .route("/submissions/:token", get(get_single).delete(delete_single))
         .route("/languages", get(list_languages))
         .route("/languages/", get(list_languages))
@@ -58,8 +60,48 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
 
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/llms.txt", get(serve_llms_txt))
+        .route("/llms-full.txt", get(serve_llms_full_txt))
+        .route("/openapi.yaml", get(serve_openapi_yaml))
+        .route("/.well-known/agent-card.json", get(serve_agent_card))
+        .route("/.well-known/ai-plugin.json", get(serve_ai_plugin))
         .merge(protected)
         .with_state(engine)
+}
+
+async fn serve_llms_txt() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        include_str!("../llms.txt"),
+    )
+}
+
+async fn serve_llms_full_txt() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        include_str!("../llms-full.txt"),
+    )
+}
+
+async fn serve_openapi_yaml() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/yaml; charset=utf-8")],
+        include_str!("../openapi.yaml"),
+    )
+}
+
+async fn serve_agent_card() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        include_str!("../.well-known/agent-card.json"),
+    )
+}
+
+async fn serve_ai_plugin() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        include_str!("../.well-known/ai-plugin.json"),
+    )
 }
 
 async fn auth_middleware(
@@ -809,5 +851,118 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(full_batch.status(), 503);
+    }
+
+    #[tokio::test]
+    async fn agent_discovery_and_native_mcp_http() {
+        let (base, _) = spawn_test_server("secret123", 10).await;
+        let client = reqwest::Client::new();
+
+        // Public discovery routes work without auth header
+        let llms = client
+            .get(format!("{}/llms.txt", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(llms.status(), 200);
+        assert!(llms.text().await.unwrap().contains("POST /mcp"));
+
+        let llms_full = client
+            .get(format!("{}/llms-full.txt", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(llms_full.status(), 200);
+        assert!(llms_full.text().await.unwrap().contains("execute_test_suite"));
+
+        let openapi = client
+            .get(format!("{}/openapi.yaml", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(openapi.status(), 200);
+        assert!(openapi.text().await.unwrap().contains("openapi: 3.1.0"));
+
+        let card_resp = client
+            .get(format!("{}/.well-known/agent-card.json", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(card_resp.status(), 200);
+        let card: serde_json::Value = card_resp.json().await.unwrap();
+        assert_eq!(card["interfaces"]["mcp_streamable_http"], "/mcp");
+        assert_eq!(card["skills"].as_array().unwrap().len(), 2);
+
+        let plugin: serde_json::Value = client
+            .get(format!("{}/.well-known/ai-plugin.json", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(plugin["api"]["url"], "/openapi.yaml");
+
+        // /mcp requires auth when AUTHN_TOKEN is set
+        let mcp_unauth = client
+            .post(format!("{}/mcp", base))
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mcp_unauth.status(), 401);
+
+        // Native MCP Streamable HTTP handshake + tools/list + ping + notification
+        let init: serde_json::Value = client
+            .post(format!("{}/mcp", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(init["result"]["serverInfo"]["name"], "fastjudge0");
+
+        let notif = client
+            .post(format!("{}/mcp", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(notif.status(), 202);
+
+        let tools: serde_json::Value = client
+            .post(format!("{}/mcp", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let names: Vec<&str> = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["execute_code", "execute_test_suite"]);
+
+        let unknown: serde_json::Value = client
+            .post(format!("{}/mcp", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":99,"method":"bogus/method"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unknown["error"]["code"], -32601);
     }
 }

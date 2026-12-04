@@ -1,14 +1,24 @@
 # FastJudge0
 
-> High-throughput, drop-in Judge0 1.13.1 compatible sandboxed code execution engine in Rust (Tokio + Axum + Linux isolate --cg). Sustains 19,729 test-case submissions/min (75x Python, 29x Java, 17.5x C++) on a single 16-vCPU VM with zero Rails/Redis/Postgres queue overhead.
+> High-throughput, drop-in Judge0 1.13.1 compatible sandboxed code execution engine in Rust (Tokio + Axum + Linux isolate --cg). Built for AI coding agents, MCP clients, RLVR/GRPO reward loops, and large-scale coding assessments: sustains 19,729 test-case submissions/min (75x Python, 29x Java, 17.5x C++) on one 16-vCPU VM.
+
+## Machine-Readable Endpoints (Running Server)
+
+- MCP Streamable HTTP: `POST /mcp` (JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call` -> `execute_code`, `execute_test_suite`)
+- A2A Agent Card: `GET /.well-known/agent-card.json`
+- AI Plugin Manifest: `GET /.well-known/ai-plugin.json`
+- OpenAPI 3.1 Schema: `GET /openapi.yaml`
+- Compact LLM Index: `GET /llms.txt`
+- Full Self-Contained LLM Reference: `GET /llms-full.txt`
+- Health / Workers / Metrics: `GET /healthz`, `GET /workers`, `GET /metrics`
 
 ## Quickstart
 
 - Repo: https://github.com/arbazkhan971/fastjudge0
-- Prerequisite: Linux with cgroup v1 (`systemd.unified_cgroup_hierarchy=0`) and Docker.
+- Prerequisite: Linux host with cgroup v1 (`systemd.unified_cgroup_hierarchy=0`) and Docker.
 - Run: `docker compose up -d --build`
-- Default URL: `http://127.0.0.1:2358`
-- Optional Auth Header: `X-Auth-Token: <AUTHN_TOKEN>` (or `?authn_token=<AUTHN_TOKEN>`)
+- Default Base URL: `http://127.0.0.1:2358`
+- Optional Auth: Header `X-Auth-Token: <AUTHN_TOKEN>` or query `?authn_token=<AUTHN_TOKEN>` (discovery & `/healthz` routes are unauthenticated)
 
 ## Native Language IDs (Judge0-compatible)
 
@@ -21,22 +31,13 @@
 - `82`: SQL (SQLite 3.27.2)
 - Any other Judge0 language ID (`60` Go, `68` PHP, `73` Rust, `74` TypeScript, `78` Kotlin, etc.) proxies transparently when `UPSTREAM_JUDGE0_URL` is configured.
 
-## HTTP API Endpoints
+## HTTP Execution & Registry Files
 
-- `POST /submissions?base64_encoded=false` — Execute single submission inline (returns terminal verdict)
-- `POST /submissions/batch?base64_encoded=true` — Execute batch (`{"submissions": [...]}`) with compile-once + in-sandbox multi-case harness
-- `GET /submissions/{token}` — Fetch stored result (TTL `900s`)
-- `GET /submissions/batch?tokens=t1,t2` — Batch fetch results
-- `DELETE /submissions/{token}` — Delete stored token
-- `GET /languages`, `GET /languages/{id}` — List or inspect languages
-- `GET /statuses` — List Judge0 status codes (`1..13`)
-- `GET /workers`, `GET /metrics`, `GET /config_info`, `GET /about`, `GET /healthz`
-
-## Agent Integration Files
-
-- [OpenAPI 3.1 Spec](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/openapi.yaml): Full machine-readable API schema for tool calling
-- [Zero-dependency MCP Server](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/examples/mcp_server.py): Stdio MCP JSON-RPC server exposing `execute_code` and `execute_test_suite`
+- [Full LLM Reference](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/llms-full.txt): Single-file complete API, status table, MCP payload examples, SDK snippets, and benchmarks
+- [OpenAPI 3.1 Spec](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/openapi.yaml): Complete schema for tool-calling frameworks
+- [MCP Registry Manifest](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/server.json): Standard MCP `server.json`
+- [A2A Agent Card](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/.well-known/agent-card.json): Standard Agent2Agent discovery card
+- [Stdio MCP Server](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/examples/mcp_server.py): Zero-dependency Python stdio bridge (for local stdio-only MCP clients)
 - [Agent Skill](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/skills/fastjudge0/SKILL.md): Installable `SKILL.md` for Claude Code, Codex, and Antigravity agents
-- [RLVR Batch Eval Example](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/examples/rlvr_batch_eval.py): Parallel GRPO / RLVR reward evaluation script
+- [RLVR Batch Eval Example](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/examples/rlvr_batch_eval.py): Parallel GRPO / RLVR rollout evaluation script
 - [Benchmarks](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/benchmarks/results_c6a_4xlarge.json): Head-to-head `c6a.4xlarge` measurements vs Stock Judge0 1.13.1
-- [Agent Dev Guide](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/AGENTS.md): Conventions and test commands for autonomous contributors

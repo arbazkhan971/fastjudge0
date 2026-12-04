@@ -3,6 +3,7 @@ mod cache;
 mod config;
 mod isolate;
 mod languages;
+mod mcp;
 mod metrics;
 mod runner;
 mod types;

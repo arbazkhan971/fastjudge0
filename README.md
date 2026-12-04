@@ -127,15 +127,22 @@ Native languages (~99% of exam workloads) execute in Rust + `isolate`; every oth
 
 ---
 
-## For AI Agents (`MCP`, `llms.txt`, `OpenAPI`, `SKILL.md`)
+## For AI Agents (Zero-Wrapper Built-in MCP, A2A & `llms.txt`)
 
-FastJudge0 ships first-class agent discovery and integration files so coding agents, MCP clients, and RLVR pipelines can discover and wire it automatically:
+FastJudge0 is **agent-native at both repo and runtime level** — agents can auto-discover capabilities from the running binary or directly from GitHub:
 
-- **LLM Discovery Index:** [`llms.txt`](llms.txt)
-- **OpenAPI 3.1 Schema:** [`openapi.yaml`](openapi.yaml)
+### 1. Built-in Runtime Discovery & Native Streamable HTTP MCP (`/mcp`)
+When FastJudge0 is running, point any MCP Streamable HTTP or A2A agent directly at it (no Python wrapper needed):
+- **Native MCP Streamable HTTP:** `POST /mcp` (JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call` → `execute_code`, `execute_test_suite`)
+- **A2A Agent Card:** [`GET /.well-known/agent-card.json`](.well-known/agent-card.json)
+- **OpenAPI 3.1 Schema:** [`GET /openapi.yaml`](openapi.yaml)
+- **LLM Discovery Indexes:** [`GET /llms.txt`](llms.txt) & [`GET /llms-full.txt`](llms-full.txt)
+
+### 2. Repo & Registry Discovery Manifests
+- **Official MCP Registry:** [`server.json`](server.json) & **Smithery:** [`smithery.yaml`](smithery.yaml)
 - **Installable Agent Skill:** [`skills/fastjudge0/SKILL.md`](skills/fastjudge0/SKILL.md)
 - **RLVR / GRPO Batch Reward Script:** [`examples/rlvr_batch_eval.py`](examples/rlvr_batch_eval.py)
-- **Zero-dependency Stdio MCP Server:** [`examples/mcp_server.py`](examples/mcp_server.py) (exposes `execute_code` and `execute_test_suite`):
+- **Stdio MCP Bridge (for local stdio-only clients):** [`examples/mcp_server.py`](examples/mcp_server.py)
 
 ```json
 {
