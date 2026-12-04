@@ -1,0 +1,149 @@
+{
+  "environment": {
+    "instance_type": "c6a.4xlarge",
+    "cpu": "AMD EPYC 7R13 (16 vCPUs, x86_64)",
+    "memory_gib": 30,
+    "cgroup": "v1 (tmpfs)",
+    "base_image": "judge0/judge0:1.13.1",
+    "workers": 16,
+    "measured_at": "2026-12-04T17:24:00Z"
+  },
+  "parity": {
+    "passed": 24,
+    "failed": 0,
+    "notes": "C++ SIGSEGV reports true status 7 (SIGSEGV) on FastJudge0 vs status 11 (NZEC via bash wrapper) on Stock Judge0."
+  },
+  "stock_judge0": {
+    "bursts": [
+      {
+        "name": "stock_py71_300",
+        "total_cases": 300,
+        "batches": 30,
+        "elapsed_s": 11.49,
+        "throughput_per_min": 1566.5,
+        "latency_s": {"p50": 8.273, "p95": 11.471, "p99": 11.477, "max": 11.477},
+        "cpu_pct": {"avg": 85.2, "peak": 96.33},
+        "peak_queue_depth": 284,
+        "queue_age_s": {"p95": 8.829, "max": 9.497},
+        "status_counts": {"3": 300},
+        "errors": 0
+      },
+      {
+        "name": "stock_java62_300",
+        "total_cases": 300,
+        "batches": 30,
+        "elapsed_s": 46.46,
+        "throughput_per_min": 387.4,
+        "latency_s": {"p50": 32.522, "p95": 46.407, "p99": 46.447, "max": 46.447},
+        "cpu_pct": {"avg": 93.7, "peak": 99.05},
+        "peak_queue_depth": 284,
+        "queue_age_s": {"p95": 40.736, "max": 42.814},
+        "status_counts": {"3": 270, "6": 30},
+        "errors": 0
+      },
+      {
+        "name": "stock_cpp54_300",
+        "total_cases": 300,
+        "batches": 30,
+        "elapsed_s": 23.82,
+        "throughput_per_min": 755.5,
+        "latency_s": {"p50": 17.403, "p95": 23.809, "p99": 23.814, "max": 23.814},
+        "cpu_pct": {"avg": 92.9, "peak": 98.22},
+        "peak_queue_depth": 284,
+        "queue_age_s": {"p95": 21.058, "max": 22.453},
+        "status_counts": {"3": 300},
+        "errors": 0
+      }
+    ],
+    "interruption_recovery": {
+      "child_worker_kill": {
+        "killed_worker_pids": 2,
+        "worker_procs_after_drain": 17,
+        "drain_s": 35.31,
+        "orphaned_jobs": 2,
+        "client_results": {"completed": 120, "errors": 0, "statuses": {"3": 118, "2": 2}}
+      },
+      "full_container_crash": {
+        "kill_elapsed_s": 0.78,
+        "container_up_s": 0.07,
+        "first_verdict_after_kill_s": 16.63,
+        "drain_s": 35.32,
+        "orphaned_in_queue_or_processing": 16,
+        "client_results": {"completed": 160, "errors": 0, "statuses": {"3": 144, "2": 12, "1": 4}}
+      }
+    }
+  },
+  "fastjudge0": {
+    "bursts": [
+      {
+        "name": "fast_py71_2000_unique",
+        "total_cases": 2000,
+        "batches": 200,
+        "elapsed_s": 1.02,
+        "throughput_per_min": 117713.3,
+        "latency_s": {"p50": 0.233, "p95": 0.243, "p99": 0.248, "max": 0.252},
+        "cpu_pct": {"avg": 52.1, "peak": 77.88},
+        "peak_queue_depth": 48,
+        "queue_age_s": {"p95": 0.0, "max": 0.0},
+        "status_counts": {"3": 2000},
+        "errors": 0
+      },
+      {
+        "name": "fast_java62_1000_unique",
+        "total_cases": 1000,
+        "batches": 100,
+        "elapsed_s": 7.65,
+        "throughput_per_min": 7842.9,
+        "latency_s": {"p50": 3.483, "p95": 3.668, "p99": 3.722, "max": 3.762},
+        "cpu_pct": {"avg": 89.2, "peak": 99.0},
+        "peak_queue_depth": 48,
+        "queue_age_s": {"p95": 0.0, "max": 0.0},
+        "status_counts": {"3": 1000},
+        "errors": 0
+      },
+      {
+        "name": "fast_java62_2000_exam_mix",
+        "total_cases": 2000,
+        "batches": 200,
+        "elapsed_s": 10.71,
+        "throughput_per_min": 11209.3,
+        "latency_s": {"p50": 2.399, "p95": 3.454, "p99": 3.546, "max": 3.774},
+        "cpu_pct": {"avg": 92.9, "peak": 98.88},
+        "peak_queue_depth": 48,
+        "queue_age_s": {"p95": 0.0, "max": 0.0},
+        "status_counts": {"3": 2000},
+        "errors": 0
+      },
+      {
+        "name": "fast_cpp54_1000_unique",
+        "total_cases": 1000,
+        "batches": 100,
+        "elapsed_s": 4.54,
+        "throughput_per_min": 13220.7,
+        "latency_s": {"p50": 2.04, "p95": 2.067, "p99": 2.072, "max": 2.076},
+        "cpu_pct": {"avg": 81.1, "peak": 99.01},
+        "peak_queue_depth": 48,
+        "queue_age_s": {"p95": 0.0, "max": 0.0},
+        "status_counts": {"3": 1000},
+        "errors": 0
+      },
+      {
+        "name": "fast_sustained_45s_exam_surge",
+        "total_cases": 15280,
+        "batches": 1528,
+        "elapsed_s": 46.47,
+        "throughput_per_min": 19728.9,
+        "latency_s": {"p50": 0.607, "p95": 2.269, "p99": 2.368, "max": 2.685},
+        "cpu_pct": {"avg": 96.2, "peak": 98.62},
+        "peak_queue_depth": 32,
+        "status_counts": {"3": 15280},
+        "errors": 0
+      }
+    ],
+    "interruption_recovery": {
+      "healthz_200_s": 0.274,
+      "first_py_java_cpp_verdict_s": 1.131,
+      "post_recovery_ok": true
+    }
+  }
+}

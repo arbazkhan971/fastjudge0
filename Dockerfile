@@ -1,0 +1,19 @@
+FROM rust:alpine AS builder
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+COPY Cargo.toml ./
+RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
+COPY src ./src
+RUN touch src/main.rs && cargo build --release
+
+FROM judge0/judge0:1.13.1
+USER root
+COPY --from=builder /src/target/release/fastjudge0 /usr/local/bin/fastjudge0
+COPY harness/ /usr/local/share/fastjudge0/
+RUN /usr/local/openjdk13/bin/javac /usr/local/share/fastjudge0/BatchRunner.java && \
+    chmod 755 /usr/local/bin/fastjudge0 /usr/local/share/fastjudge0/*.py && \
+    chmod 644 /usr/local/share/fastjudge0/*.java /usr/local/share/fastjudge0/*.class && \
+    (/usr/local/openjdk13/bin/java -Xshare:dump || true)
+
+EXPOSE 2358
+ENTRYPOINT ["/usr/local/bin/fastjudge0"]

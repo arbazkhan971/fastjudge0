@@ -1,0 +1,161 @@
+# FastJudge0
+
+[![CI](https://github.com/arbazkhan971/fastjudge0/actions/workflows/ci.yml/badge.svg)](https://github.com/arbazkhan971/fastjudge0/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Built%20with-Rust%20(Tokio%20%2B%20Axum)-orange.svg)](Cargo.toml)
+[![Throughput](https://img.shields.io/badge/Throughput-19%2C729%20subs%2Fmin%20(16%20vCPU)-10b981.svg)](benchmarks/results_c6a_4xlarge.json)
+
+**A drop-in, Judge0-compatible code execution engine written in Rust.**  
+Sustains **19,700+ test-case submissions/min** on a single 16-vCPU VM (**17×–75× faster** than stock Judge0 `1.13.1`), using the exact same `isolate --cg` Linux sandbox and compilers — with **zero Rails, Redis, or Postgres queue overhead** in the hot path.
+
+![FastJudge0 vs Stock Judge0 Benchmark](assets/benchmark_chart.svg)
+
+---
+
+## Why We Built This
+
+Stock [Judge0](https://github.com/judge0/judge0) is great for compatibility, but under a **2,000-student coding exam** (where 50%+ of traffic was Java), it treats every single test case as an independent Rails request → Postgres row → Resque background job → `isolate --init` → `javac` compile → JVM boot → `isolate --cleanup`.
+
+A 10-case Java submission burns **~11 CPU-seconds** and queues hundreds of jobs on `12–16` vCPUs (~`387` cases/min).
+
+**FastJudge0** keeps Judge0's exact wire API, compilers (`judge0/judge0:1.13.1` base image), and Linux `isolate --cg` sandbox while redesigning the execution path in Rust so **one single VM sustains nearly 20,000 test cases/min** at `$0` extra compute cost.
+
+---
+
+## Measured Benchmarks (`c6a.4xlarge`, 16-vCPU AMD EPYC 7R13, cgroup v1)
+
+Head-to-head comparison on an identical `c6a.4xlarge` (`judge0/judge0:1.13.1`, `WORKERS=16`), running real 10-case batches (array allocation, sorting, XOR checksum — no trivial `print(1)` microbenchmarks):
+
+| Workload | Stock Judge0 `1.13.1` | **FastJudge0 (Rust)** | Speedup | FastJudge0 `p95` Latency | Errors |
+|---|---:|---:|---:|---:|---:|
+| **Python 3.8** (0% cache, unique code) | 1,567 / min | **117,713 / min** | **75.1×** | **0.24s** *(vs 11.47s)* | 0 |
+| **Java 13** (0% cache, unique code) | 387 / min | **7,843 / min** | **20.2×** | **3.67s** *(vs 46.41s)* | 0 |
+| **Java 13** (40% template mix) | 387 / min | **11,209 / min** | **28.9×** | **3.45s** *(vs 46.41s)* | 0 |
+| **C++ GCC 9.2** (0% cache, unique code) | 756 / min | **13,221 / min** | **17.5×** | **2.07s** *(vs 23.81s)* | 0 |
+| **Sustained Mixed Surge** *(51% Java, 44% Py, 5% C++)* | — | **19,729 / min** *(15,280 in 46.5s)* | **~20×+** | **2.27s** *(p50: 0.61s)* | **0** |
+| **Crash Recovery** (OS `SIGKILL` → healthy verdict) | 16.63s *(16 jobs orphaned)* | **0.274s** health / **1.131s** verdicts | **14.7×** | — | 0 |
+
+---
+
+## Ideal Use Cases
+
+- **Online Assessments & Coding Interviews:** Survive cohort exam bursts without autoscaling fleets of Judge0 VMs.
+- **AI Coding Agents & RL / RLVR Reward Evaluators:** Run tens of thousands of unit-test verifications per minute locally or on a single beefy box with low `p95` tail latency (`0.24s` Python / `2.1s` C++).
+- **Competitive Programming & Interactive Playgrounds:** Drop-in speed upgrade for existing Judge0 API clients.
+
+---
+
+## Architecture: How It Gets 17×–75× Without Losing `isolate`
+
+```mermaid
+flowchart LR
+  Client["Client (Judge0 HTTP API)"] --> API["FastJudge0 (Rust / Axum / Tokio)"]
+  API -->|"Native: Py, Java, C, C++, SQL, JS, Bash"| Group["Group batch by (lang, source, flags)"]
+  API -->|"Rare languages (Go, Rust, PHP...)"| Upstream["Transparent Proxy -> Stock Judge0"]
+  Group -->|"Compiled (Java, C, C++)"| CC["Compile-Once /dev/shm Cache (OnceCell dedup, timeouts never cached)"]
+  CC --> Pool["Pre-warmed isolate --cg Box Pool (in-RAM clean)"]
+  Group -->|"Interpreted / SQL"| Pool
+  Pool --> Harness{"N >= 2 cases?"}
+  Harness -->|"Yes"| Multi["In-Sandbox Batch Harness (1 JVM+URLClassLoader / fork() per case)"]
+  Harness -->|"No (1 case / Run)"| Single["Direct isolate --cg --run"]
+  Multi -->|"On TLE / OOM / Crash"| Fallback["Automatic Per-Case isolate Fallback"]
+```
+
+1. **Compile Once + `/dev/shm` Artifact Cache:** Compiled submissions (`Java`, `C`, `C++`) compile **once per program** with concurrent `OnceCell` deduplication stored in tmpfs (`/dev/shm`). Only genuine compile errors are cached — compilation timeouts (`TO`) are *never* cached.
+2. **In-Sandbox Multi-Case Execution (Zero Cross-Case State Bleed):**
+   - **Java (`62`):** Boots one OpenJDK 13 JVM inside `isolate --cg` (`-XX:TieredStopAtLevel=1 -Xshare:auto -XX:+UseSerialGC`) and loads each test case inside a fresh **`URLClassLoader(..., PlatformClassLoader)`** + `SecurityManager` trapping `System.exit()` — guaranteeing static-field isolation across cases. Any TLE, `OutOfMemoryError`, or `StackOverflowError` halts the batch JVM and falls back automatically to individual per-case `isolate --cg` runs for remaining cases.
+   - **Python (`71`):** Compiles AST once inside `isolate`, then `os.fork()`s per test case with strict `RLIMIT_CPU` and wall-time `wait4()` enforcement.
+   - **C (`50`), C++ (`54`), SQLite (`82`):** Executes all N cases inside one sandbox against `./a.out` or a fresh `db.sqlite` per case.
+3. **Pre-Warmed `isolate` Box Pool:** Initializes `WORKERS` cgroup v1 boxes on boot (in **~33 ms** total), resetting cgroup limits cleanly and wiping box workspaces in memory instead of spawning `--init`/`--cleanup` cgroup teardown on every test case.
+4. **Full Wire Compatibility + Upstream Proxy:** Implements `/submissions`, `/submissions/batch`, `/submissions/:token`, `DELETE`, `/languages`, and `/workers`, returning terminal verdicts inline on `POST` (valid per Judge0 spec) while transparently proxying unsupported languages (Rust, Go, PHP, Kotlin, TypeScript, etc.) to an optional `UPSTREAM_JUDGE0_URL`.
+
+---
+
+## Security & Isolation Model
+
+- **Host Sandbox Boundary:** Untrusted student/agent code **always** executes inside Linux kernel `isolate --cg` namespaces, cgroups (`cpu`, `time-wall`, `cg-mem`, `nproc`, `fsize`), and read-only mounts — identical to stock Judge0.
+- **Cross-Submission Isolation:** Distinct programs never share a sandbox or process. Box directories are wiped before every lease.
+- **Cross-Test-Case Isolation (Same Program, Multiple Inputs):** Since test cases within a single grading batch belong to the *same submission*, FastJudge0 runs them inside one `isolate --cg` container using:
+  - Python: separate `os.fork()` child process per test case (`RLIMIT_CPU` + `wait4`).
+  - C/C++/SQL: separate child process / fresh `db.sqlite` per test case.
+  - Java: separate `URLClassLoader(..., PlatformClassLoader)` + `System.exit` trap per case, with automatic per-case `isolate --cg` fallback if any case times out, OOMs, or overflows the stack.
+
+---
+
+## Parity Verification (`24/24` Pass vs Stock Judge0 `1.13.1`)
+
+Verified side-by-side against `judge0/judge0:1.13.1` via [`benchmarks/parity_test.py`](benchmarks/parity_test.py):
+
+- **Python (`71`):** 10-case Accepted, Wrong Answer, `SyntaxError` (`11`), `ZeroDivisionError` (`11`), mixed TLE batch (`[3, 5, 3]`), `sys.exit(0/1)`, UTF-8 output (`नमस्ते 🚀`).
+- **Java (`62`):** 10-case Accepted, Wrong Answer, Compile Error (`6`), `NullPointerException` (`11`), **static-field isolation** (`static int c = 0; c++;` prints `1` on every case), `System.exit(0/1)`, mixed TLE automatic per-case `isolate` fallback (`[3, 5, 3]`).
+- **C++ (`54`) / C (`50`):** Accepted, Wrong Answer, Compile Error, TLE (`5`), `SIGSEGV` (`7` reported directly rather than masked as `11` by a bash wrapper).
+- **SQL (`82`), JavaScript (`63`), Bash (`46`):** Accepted & Wrong Answer.
+- **Wire / Proxy:** `POST /submissions/?base64_encoded=false&wait=false`, `GET`, `DELETE` (`200 OK`), and PHP (`68`) transparent upstream proxy (`Accepted`).
+
+---
+
+## Quickstart
+
+**Prerequisites:** Linux host with **cgroup v1** (`systemd.unified_cgroup_hierarchy=0` — same requirement as Judge0 `isolate`) and Docker.
+
+```bash
+git clone https://github.com/arbazkhan971/fastjudge0.git
+cd fastjudge0
+docker compose up -d --build
+```
+
+Verify health & run Python:
+
+```bash
+curl -s http://127.0.0.1:2358/healthz
+# {"engine":"fastjudge0-rust","status":"ok"}
+
+curl -s -X POST "http://127.0.0.1:2358/submissions/?base64_encoded=false" \
+  -H "Content-Type: application/json" \
+  -d '{"language_id":71,"source_code":"print(6*7)","stdin":""}'
+```
+
+### Drop-in Acceleration Alongside Existing Judge0
+
+Bind FastJudge0 to your public port (with `--privileged --shm-size=4g`) and keep your existing Judge0 container on `127.0.0.1:2359` (or `:2358`) with `COUNT=2`:
+
+```env
+UPSTREAM_JUDGE0_URL=http://127.0.0.1:2358
+```
+
+Native languages (~99% of exam workloads) execute in Rust + `isolate`; every other Judge0 language transparently proxies upstream.
+
+---
+
+## Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `BIND_ADDR` | `0.0.0.0` | Listen IP |
+| `PORT` | `2358` | Listen port |
+| `WORKERS` | *host CPU count* | Number of pre-warmed `isolate` sandboxes |
+| `BOX_ID_START` | `900` | Starting `isolate` box ID (keep disjoint from Stock Judge0) |
+| `CACHE_DIR` | `/dev/shm/fastjudge0-cache` | Content-addressed compiled binary/`.class` cache directory |
+| `CACHE_MAX_ENTRIES` | `2048` | Max cached programs before FIFO eviction |
+| `TOKEN_TTL_SECS` | `900` | In-memory submission token retention for `GET`/`DELETE` |
+| `MAX_QUEUE_SIZE` | `2000` | Max concurrent in-flight batches before `503` backpressure |
+| `AUTHN_HEADER` / `AUTHN_TOKEN` | `X-Auth-Token` / *(unset)* | Optional shared auth header check |
+| `UPSTREAM_JUDGE0_URL` | *(unset)* | Optional Stock Judge0 base URL for rare languages & legacy tokens |
+| `CPU_TIME_LIMIT` / `WALL_TIME_LIMIT` / `MEMORY_LIMIT` | `5.0` / `10.0` / `128000` | Default per-case limits (seconds / KB) |
+
+---
+
+## Roadmap
+
+- [ ] Native batch harnesses for **Go, Rust, TypeScript, and Node.js**
+- [ ] Optional **strict per-case `isolate` mode** flag (skip in-sandbox batching for adversarial/untrusted benchmark workloads)
+- [ ] Prometheus `/metrics` exposition alongside JSON telemetry
+- [ ] Pre-built multi-arch (`amd64` + `arm64`) images on `ghcr.io`
+
+Contributions are very welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
+
+## License
+
+[MIT](LICENSE) © [Arbaz Khan](https://github.com/arbazkhan971)

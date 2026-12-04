@@ -1,0 +1,22 @@
+services:
+  fastjudge0:
+    build: .
+    image: fastjudge0:latest
+    privileged: true
+    shm_size: "4gb"
+    restart: always
+    ports:
+      - "2358:2358"
+    environment:
+      BIND_ADDR: "0.0.0.0"
+      PORT: "2358"
+      WORKERS: "16"
+      BOX_ID_START: "900"
+      CACHE_DIR: "/dev/shm/fastjudge0-cache"
+      CACHE_MAX_ENTRIES: "2048"
+      TOKEN_TTL_SECS: "900"
+      MAX_QUEUE_SIZE: "2000"
+      # Optional: set AUTHN_TOKEN to require X-Auth-Token header
+      AUTHN_TOKEN: "${AUTHN_TOKEN:-}"
+      # Optional: proxy rare languages (Go, Rust, PHP, etc.) to an upstream Judge0 server
+      UPSTREAM_JUDGE0_URL: "${UPSTREAM_JUDGE0_URL:-}"
