@@ -1,9 +1,20 @@
 # FastJudge0
 
+[![CI](https://github.com/arbazkhan971/fastjudge0/actions/workflows/ci.yml/badge.svg)](https://github.com/arbazkhan971/fastjudge0/actions/workflows/ci.yml)
 [![Parity](https://img.shields.io/badge/Judge0%20Parity-24%2F24%20Passed-10b981.svg)](benchmarks/parity_test.py)
+[![Container](https://img.shields.io/badge/GHCR-arbazkhan971%2Ffastjudge0-2563eb.svg)](https://github.com/arbazkhan971/fastjudge0/pkgs/container/fastjudge0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/Built%20with-Rust%20(Tokio%20%2B%20Axum)-orange.svg)](Cargo.toml)
 [![Throughput](https://img.shields.io/badge/Throughput-19%2C729%20subs%2Fmin%20(16%20vCPU)-10b981.svg)](benchmarks/results_c6a_4xlarge.json)
+
+<p align="center">
+  <a href="#measured-benchmarks-c6a4xlarge-16-vcpu-amd-epyc-7r13-cgroup-v1">Benchmarks</a> ·
+  <a href="#architecture-how-it-gets-1775-without-losing-isolate">Architecture</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#for-ai-agents-zero-wrapper-built-in-mcp-a2a--llmstxt">AI Agents & MCP</a> ·
+  <a href="#security--isolation-model">Security</a> ·
+  <a href="#faq--honest-trade-offs">FAQ</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
 **A drop-in, Judge0-compatible code execution engine written in Rust.**  
 Sustains **19,700+ test-case submissions/min** on a single 16-vCPU VM (**17×–75× faster** than stock Judge0 `1.13.1`), using the exact same `isolate --cg` Linux sandbox and compilers — with **zero Rails, Redis, or Postgres queue overhead** in the hot path.
@@ -96,7 +107,18 @@ Verified side-by-side against `judge0/judge0:1.13.1` via [`benchmarks/parity_tes
 
 ## Quickstart
 
-**Prerequisites:** Linux host with **cgroup v1** (`systemd.unified_cgroup_hierarchy=0` — same requirement as Judge0 `isolate`) and Docker.
+**Prerequisites:** Linux host with **cgroup v1** (`systemd.unified_cgroup_hierarchy=0` — same kernel requirement as Judge0 `isolate`) and Docker.
+
+### Option A — One-Command Prebuilt Container (`ghcr.io`)
+
+```bash
+docker run -d --name fastjudge0 \
+  --privileged --shm-size=4g --restart always \
+  -p 2358:2358 \
+  ghcr.io/arbazkhan971/fastjudge0:latest
+```
+
+### Option B — Build from Source (`docker compose`)
 
 ```bash
 git clone https://github.com/arbazkhan971/fastjudge0.git
@@ -179,12 +201,26 @@ When FastJudge0 is running, point any MCP Streamable HTTP or A2A agent directly 
 
 ---
 
-## Roadmap
+## FAQ & Honest Trade-Offs
+
+- **Why does FastJudge0 require Linux cgroup v1 (`systemd.unified_cgroup_hierarchy=0`)?**  
+  The upstream `judge0/judge0:1.13.1` base image bundles `isolate 1.8.1`, which reads cgroup v1 `memory` + `cpuacct` controllers. Booting the host kernel with `systemd.unified_cgroup_hierarchy=0` (standard for Judge0 deployments) gives full `--cg` accounting.
+- **What if I cannot share an `isolate` box across test cases of the same submission?**  
+  Set `BATCH_HARNESS_ENABLED=false`. FastJudge0 still runs your compile-once `/dev/shm` cache and pre-warmed box pool while isolating every single test case in its own `isolate --cg --run` call.
+- **What happens to languages beyond the 7 native fast-path ones?**  
+  Set `UPSTREAM_JUDGE0_URL=http://127.0.0.1:2359` pointing to a lightweight stock Judge0 instance (`COUNT=2`); Go, Rust, PHP, Kotlin, TypeScript, etc. proxy automatically without changing clients.
+
+---
+
+## Roadmap & Project Docs
 
 - [ ] Native batch harnesses for **Go, Rust, TypeScript, and Node.js**
-- [ ] Optional **strict per-case `isolate` mode** flag (skip in-sandbox batching for adversarial/untrusted benchmark workloads)
 - [ ] Prometheus `/metrics` exposition alongside JSON telemetry
 - [ ] Pre-built multi-arch (`amd64` + `arm64`) images on `ghcr.io`
+
+- Security Model & Vulnerability Disclosure: [SECURITY.md](SECURITY.md)
+- Release History: [CHANGELOG.md](CHANGELOG.md)
+- Developer & Agent Contributing Guide: [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md)
 
 Contributions are very welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 

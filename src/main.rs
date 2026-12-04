@@ -80,7 +80,5 @@ async fn main() {
         .expect("bind tcp listener");
     info!("fastjudge0 listening on {}", addr);
 
-    axum::serve(listener, app)
-        .await
-        .expect("serve axum router");
+    axum::serve(listener, app).await.expect("serve axum router");
 }

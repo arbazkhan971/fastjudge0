@@ -1,7 +1,7 @@
 services:
   fastjudge0:
+    image: ghcr.io/arbazkhan971/fastjudge0:latest
     build: .
-    image: fastjudge0:latest
     privileged: true
     shm_size: "4gb"
     restart: always
@@ -14,9 +14,10 @@ services:
       BOX_ID_START: "900"
       CACHE_DIR: "/dev/shm/fastjudge0-cache"
       CACHE_MAX_ENTRIES: "2048"
+      BATCH_HARNESS_ENABLED: "true"
       TOKEN_TTL_SECS: "900"
       MAX_QUEUE_SIZE: "2000"
-      # Optional: set AUTHN_TOKEN to require X-Auth-Token header
+      # Optional: set AUTHN_TOKEN to require X-Auth-Token / ?authn_token=
       AUTHN_TOKEN: "${AUTHN_TOKEN:-}"
       # Optional: proxy rare languages (Go, Rust, PHP, etc.) to an upstream Judge0 server
       UPSTREAM_JUDGE0_URL: "${UPSTREAM_JUDGE0_URL:-}"

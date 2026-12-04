@@ -35,10 +35,7 @@ impl IsolateMeta {
                 .get("time-wall")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.0),
-            cg_mem_kb: map
-                .get("cg-mem")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0),
+            cg_mem_kb: map.get("cg-mem").and_then(|v| v.parse().ok()).unwrap_or(0),
             exit_code: map.get("exitcode").and_then(|v| v.parse().ok()),
             exit_sig: map.get("exitsig").and_then(|v| v.parse().ok()),
             status: map.get("status").map(|s| s.to_string()),
@@ -55,7 +52,11 @@ pub struct BoxPool {
 }
 
 impl BoxPool {
-    pub async fn init(box_id_start: u32, workers: usize, metrics: Arc<Metrics>) -> Result<Arc<Self>, String> {
+    pub async fn init(
+        box_id_start: u32,
+        workers: usize,
+        metrics: Arc<Metrics>,
+    ) -> Result<Arc<Self>, String> {
         let (tx, rx) = mpsc::channel(workers.max(1));
         for offset in 0..workers {
             let box_id = box_id_start + offset as u32;
@@ -277,7 +278,9 @@ pub async fn run_isolate(opts: IsolateRunOpts<'_>) -> Result<IsolateMeta, String
         .await
         .map_err(|e| format!("failed to spawn isolate --run: {}", e))?;
 
-    let meta_content = tokio::fs::read_to_string(&meta_path).await.unwrap_or_default();
+    let meta_content = tokio::fs::read_to_string(&meta_path)
+        .await
+        .unwrap_or_default();
     let _ = tokio::fs::remove_file(&meta_path).await;
 
     if meta_content.is_empty() && !output.status.success() {
@@ -297,9 +300,7 @@ mod tests {
 
     #[test]
     fn parse_isolate_metadata_variants() {
-        let meta = IsolateMeta::parse(
-            "time:0.042\ntime-wall:0.055\ncg-mem:32480\nexitcode:0\n",
-        );
+        let meta = IsolateMeta::parse("time:0.042\ntime-wall:0.055\ncg-mem:32480\nexitcode:0\n");
         assert!((meta.time_s - 0.042).abs() < 1e-6);
         assert!((meta.wall_s - 0.055).abs() < 1e-6);
         assert_eq!(meta.cg_mem_kb, 32480);

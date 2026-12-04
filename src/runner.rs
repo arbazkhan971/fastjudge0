@@ -165,7 +165,11 @@ impl Engine {
         //    run all cases inside ONE isolate sandbox (falling back per case only if needed).
         let supports_harness = matches!(
             spec.kind,
-            NativeKind::Java | NativeKind::Python | NativeKind::C | NativeKind::Cpp | NativeKind::Sql
+            NativeKind::Java
+                | NativeKind::Python
+                | NativeKind::C
+                | NativeKind::Cpp
+                | NativeKind::Sql
         );
         if self.cfg.batch_harness_enabled
             && subs.len() >= 2
@@ -189,7 +193,10 @@ impl Engine {
             let spec_c = spec.clone();
             let sub_c = sub.clone();
             let ca = created_at.clone();
-            case_futs.push(async move { this.run_single_case(&spec_c, &sub_c, cd.as_deref(), &ca).await });
+            case_futs.push(async move {
+                this.run_single_case(&spec_c, &sub_c, cd.as_deref(), &ca)
+                    .await
+            });
         }
         futures_join_all(case_futs).await
     }
@@ -365,7 +372,8 @@ impl Engine {
                 return None;
             }
             if fs::metadata(box_dir.join("a.out")).is_ok() {
-                let _ = fs::set_permissions(box_dir.join("a.out"), fs::Permissions::from_mode(0o755));
+                let _ =
+                    fs::set_permissions(box_dir.join("a.out"), fs::Permissions::from_mode(0o755));
             }
         } else {
             let src_path = box_dir.join(spec.source_file);
@@ -377,7 +385,10 @@ impl Engine {
 
         let per_cpu = subs.iter().map(|s| s.cpu_time_limit).fold(5.0f64, f64::max);
         let per_extra = subs.iter().map(|s| s.cpu_extra_time).fold(1.0f64, f64::max);
-        let per_wall = subs.iter().map(|s| s.wall_time_limit).fold(10.0f64, f64::max);
+        let per_wall = subs
+            .iter()
+            .map(|s| s.wall_time_limit)
+            .fold(10.0f64, f64::max);
         let max_mem = subs
             .iter()
             .map(|s| s.memory_limit_kb)
@@ -499,7 +510,9 @@ impl Engine {
             return None;
         }
         let harness_meta = meta.unwrap();
-        self.metrics.batch_harness_runs.fetch_add(1, Ordering::Relaxed);
+        self.metrics
+            .batch_harness_runs
+            .fetch_add(1, Ordering::Relaxed);
 
         let mut results: Vec<Option<InternalResult>> = vec![None; subs.len()];
         let mut fallback_indices = Vec::new();
@@ -536,8 +549,11 @@ impl Engine {
                 }
             };
 
-            let final_status =
-                judge_status_with_expected(exec_status, &stdout_str, sub.expected_output.as_deref());
+            let final_status = judge_status_with_expected(
+                exec_status,
+                &stdout_str,
+                sub.expected_output.as_deref(),
+            );
             let wall_ms = parsed.wall_ms.max(1);
             let cpu_ms = parsed.cpu_ms.max(1);
             let mem_kb = if parsed.rss_kb > 0 {
@@ -586,7 +602,9 @@ impl Engine {
                 let cd_c = cd_owned.clone();
                 let ca = created_at.to_string();
                 fb_futs.push(async move {
-                    let r = this.run_single_case(&spec_c, &sub, cd_c.as_deref(), &ca).await;
+                    let r = this
+                        .run_single_case(&spec_c, &sub, cd_c.as_deref(), &ca)
+                        .await;
                     (idx, r)
                 });
             }
@@ -616,7 +634,8 @@ impl Engine {
                 return self.internal_error(spec.id, &format!("copy compiled artifacts: {}", e));
             }
             if fs::metadata(box_dir.join("a.out")).is_ok() {
-                let _ = fs::set_permissions(box_dir.join("a.out"), fs::Permissions::from_mode(0o755));
+                let _ =
+                    fs::set_permissions(box_dir.join("a.out"), fs::Permissions::from_mode(0o755));
             }
         } else {
             let src_path = box_dir.join(spec.source_file);

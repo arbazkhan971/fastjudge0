@@ -224,7 +224,8 @@ async fn get_language(
             req = req.header(&engine.cfg.authn_header, v);
         }
         if let Ok(resp) = req.send().await {
-            let st = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let st =
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             if let Ok(val) = resp.json::<serde_json::Value>().await {
                 return (st, Json(val)).into_response();
             }
@@ -275,14 +276,25 @@ async fn submit_single(
     };
 
     let t0 = Instant::now();
-    engine.metrics.total_submissions.fetch_add(1, Ordering::Relaxed);
+    engine
+        .metrics
+        .total_submissions
+        .fetch_add(1, Ordering::Relaxed);
     engine.metrics.total_batches.fetch_add(1, Ordering::Relaxed);
-    engine.metrics.in_flight_batches.fetch_add(1, Ordering::Relaxed);
+    engine
+        .metrics
+        .in_flight_batches
+        .fetch_add(1, Ordering::Relaxed);
 
     let mut slots: Vec<Option<InternalResult>> = vec![None];
-    engine.execute_native_batch(&[(0, decoded)], &mut slots).await;
+    engine
+        .execute_native_batch(&[(0, decoded)], &mut slots)
+        .await;
 
-    engine.metrics.in_flight_batches.fetch_sub(1, Ordering::Relaxed);
+    engine
+        .metrics
+        .in_flight_batches
+        .fetch_sub(1, Ordering::Relaxed);
     engine
         .metrics
         .record_batch_latency_ms(t0.elapsed().as_secs_f64() * 1000.0);
@@ -321,7 +333,10 @@ async fn submit_batch(
         .total_submissions
         .fetch_add(total as u64, Ordering::Relaxed);
     engine.metrics.total_batches.fetch_add(1, Ordering::Relaxed);
-    engine.metrics.in_flight_batches.fetch_add(1, Ordering::Relaxed);
+    engine
+        .metrics
+        .in_flight_batches
+        .fetch_add(1, Ordering::Relaxed);
 
     let mut native_items = Vec::with_capacity(total);
     let mut upstream_items = Vec::new();
@@ -336,7 +351,10 @@ async fn submit_batch(
             ) {
                 Ok(dec) => native_items.push((idx, dec)),
                 Err(e) => {
-                    engine.metrics.in_flight_batches.fetch_sub(1, Ordering::Relaxed);
+                    engine
+                        .metrics
+                        .in_flight_batches
+                        .fetch_sub(1, Ordering::Relaxed);
                     return (
                         StatusCode::UNPROCESSABLE_ENTITY,
                         Json(serde_json::json!({"error": e})),
@@ -376,13 +394,19 @@ async fn submit_batch(
                 }
             }
             Err((status, val)) => {
-                engine.metrics.in_flight_batches.fetch_sub(1, Ordering::Relaxed);
+                engine
+                    .metrics
+                    .in_flight_batches
+                    .fetch_sub(1, Ordering::Relaxed);
                 return (status, Json(val)).into_response();
             }
         }
     }
 
-    engine.metrics.in_flight_batches.fetch_sub(1, Ordering::Relaxed);
+    engine
+        .metrics
+        .in_flight_batches
+        .fetch_sub(1, Ordering::Relaxed);
     engine
         .metrics
         .record_batch_latency_ms(t0.elapsed().as_secs_f64() * 1000.0);
@@ -420,7 +444,8 @@ async fn get_single(
             req = req.header(&engine.cfg.authn_header, v);
         }
         if let Ok(resp) = req.send().await {
-            let st = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let st =
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             if let Ok(val) = resp.json::<serde_json::Value>().await {
                 return (st, Json(val)).into_response();
             }
@@ -522,7 +547,8 @@ async fn delete_single(
             req = req.header(&engine.cfg.authz_header, &engine.cfg.authz_token);
         }
         if let Ok(resp) = req.send().await {
-            let st = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let st =
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             if let Ok(val) = resp.json::<serde_json::Value>().await {
                 return (st, Json(val)).into_response();
             }
@@ -550,15 +576,22 @@ async fn proxy_single_submit(
         )
             .into_response();
     };
-    engine.metrics.upstream_proxied.fetch_add(1, Ordering::Relaxed);
-    let url = format!("{}/submissions/?base64_encoded={}&wait=false", upstream, b64);
+    engine
+        .metrics
+        .upstream_proxied
+        .fetch_add(1, Ordering::Relaxed);
+    let url = format!(
+        "{}/submissions/?base64_encoded={}&wait=false",
+        upstream, b64
+    );
     let mut req = engine.http.post(url).json(req_body);
     if let Some(v) = headers.get(&engine.cfg.authn_header) {
         req = req.header(&engine.cfg.authn_header, v);
     }
     match req.send().await {
         Ok(resp) => {
-            let st = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let st =
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             match resp.json::<serde_json::Value>().await {
                 Ok(val) => (st, Json(val)).into_response(),
                 Err(e) => (
@@ -665,8 +698,7 @@ mod tests {
 
     async fn spawn_test_server(auth_tok: &str, max_queue: usize) -> (String, Arc<Engine>) {
         let metrics = Arc::new(Metrics::new());
-        let cache_dir =
-            std::env::temp_dir().join(format!("fj0-api-test-{}", uuid::Uuid::new_v4()));
+        let cache_dir = std::env::temp_dir().join(format!("fj0-api-test-{}", uuid::Uuid::new_v4()));
         let engine = Arc::new(Engine {
             cfg: Config {
                 bind_addr: "127.0.0.1".into(),
@@ -709,7 +741,11 @@ mod tests {
         let client = reqwest::Client::new();
 
         // Healthz exempt from auth
-        let hz = client.get(format!("{}/healthz", base)).send().await.unwrap();
+        let hz = client
+            .get(format!("{}/healthz", base))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(hz.status(), 200);
 
         // Unauthorized without token
@@ -833,7 +869,10 @@ mod tests {
         assert_eq!(missing.status(), 404);
 
         // Queue backpressure 503 check on both single and batch submit
-        engine.metrics.in_flight_batches.store(10, Ordering::Relaxed);
+        engine
+            .metrics
+            .in_flight_batches
+            .store(10, Ordering::Relaxed);
         let full_single = client
             .post(format!("{}/submissions/", base))
             .header("X-Auth-Token", "secret123")
@@ -873,7 +912,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(llms_full.status(), 200);
-        assert!(llms_full.text().await.unwrap().contains("execute_test_suite"));
+        assert!(llms_full
+            .text()
+            .await
+            .unwrap()
+            .contains("execute_test_suite"));
 
         let openapi = client
             .get(format!("{}/openapi.yaml", base))

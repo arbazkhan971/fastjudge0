@@ -65,11 +65,9 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(900),
-            authn_header: env::var("AUTHN_HEADER")
-                .unwrap_or_else(|_| "X-Auth-Token".to_string()),
+            authn_header: env::var("AUTHN_HEADER").unwrap_or_else(|_| "X-Auth-Token".to_string()),
             authn_token: env::var("AUTHN_TOKEN").unwrap_or_default(),
-            authz_header: env::var("AUTHZ_HEADER")
-                .unwrap_or_else(|_| "X-Auth-User".to_string()),
+            authz_header: env::var("AUTHZ_HEADER").unwrap_or_else(|_| "X-Auth-User".to_string()),
             authz_token: env::var("AUTHZ_TOKEN").unwrap_or_default(),
             upstream_judge0_url: env::var("UPSTREAM_JUDGE0_URL")
                 .ok()

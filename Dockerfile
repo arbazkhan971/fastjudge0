@@ -10,6 +10,11 @@ RUN touch src/main.rs && cargo build --release
 
 FROM judge0/judge0:1.13.1
 USER root
+LABEL org.opencontainers.image.source="https://github.com/arbazkhan971/fastjudge0" \
+      org.opencontainers.image.description="Drop-in Rust Judge0-compatible code execution engine with built-in isolate --cg sandboxing & MCP" \
+      org.opencontainers.image.licenses="MIT" \
+      io.modelcontextprotocol.server.name="io.github.arbazkhan971/fastjudge0"
+
 COPY --from=builder /src/target/release/fastjudge0 /usr/local/bin/fastjudge0
 COPY harness/ /usr/local/share/fastjudge0/
 RUN /usr/local/openjdk13/bin/javac /usr/local/share/fastjudge0/BatchRunner.java && \

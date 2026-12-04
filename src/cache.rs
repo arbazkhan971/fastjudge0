@@ -103,12 +103,8 @@ impl CompileCache {
         if self.entries.contains_key(key) {
             return;
         }
-        self.entries.insert(
-            key.to_string(),
-            CacheEntry {
-                artifact,
-            },
-        );
+        self.entries
+            .insert(key.to_string(), CacheEntry { artifact });
         let mut evicted: Option<PathBuf> = None;
         {
             let mut order = self.order.lock().await;

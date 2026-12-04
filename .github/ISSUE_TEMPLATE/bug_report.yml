@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a bug, Judge0 parity discrepancy, or sandbox issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear summary of what happened vs what you expected.
+    validations:
+      required: true
+  - type: input
+    id: language_id
+    attributes:
+      label: Language ID & Version
+      placeholder: "e.g. 62 (Java 13), 71 (Python 3.8), 54 (C++)"
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction Payload
+      description: JSON payload sent to /submissions, /submissions/batch, or /mcp
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Host Environment
+      placeholder: "e.g. Ubuntu 22.04 x86_64, cgroup v1, FastJudge0 v0.3.0"

@@ -1,40 +1,37 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.arbazkhan971/fastjudge0",
   "title": "FastJudge0 Code Execution Engine",
-  "description": "Drop-in Rust Judge0 replacement with built-in isolate --cg sandboxing (19,729 test cases/min on 16 vCPUs). Run Python, Java, C++, C, SQL, JS, and Bash code and test suites cleanly.",
+  "description": "Drop-in Rust Judge0 replacement with isolate --cg sandboxing (19,729 cases/min on 16 vCPUs).",
   "repository": {
     "url": "https://github.com/arbazkhan971/fastjudge0",
     "source": "github"
   },
-  "version": "0.2.0",
-  "license": "MIT",
-  "remotes": [
-    {
-      "type": "streamable-http",
-      "url": "http://127.0.0.1:2358/mcp"
-    }
-  ],
+  "version": "0.3.0",
   "packages": [
     {
-      "registryType": "pypi",
-      "identifier": "fastjudge0-mcp-bridge",
-      "version": "0.2.0",
+      "registryType": "oci",
+      "identifier": "ghcr.io/arbazkhan971/fastjudge0:0.3.0",
       "transport": {
-        "type": "stdio"
+        "type": "streamable-http",
+        "url": "http://127.0.0.1:2358/mcp"
       },
       "environmentVariables": [
         {
-          "name": "FASTJUDGE0_URL",
-          "description": "Base URL of running FastJudge0 container",
-          "default": "http://127.0.0.1:2358",
+          "name": "WORKERS",
+          "description": "Number of pre-warmed isolate --cg sandboxes (defaults to host vCPU count)",
           "isRequired": false
         },
         {
-          "name": "FASTJUDGE0_TOKEN",
-          "description": "Optional X-Auth-Token if AUTHN_TOKEN is configured",
+          "name": "AUTHN_TOKEN",
+          "description": "Optional X-Auth-Token / ?authn_token= shared secret",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "UPSTREAM_JUDGE0_URL",
+          "description": "Optional upstream Judge0 URL for proxying additional languages",
+          "isRequired": false
         }
       ]
     }

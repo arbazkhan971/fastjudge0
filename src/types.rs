@@ -340,10 +340,19 @@ impl SubmissionRequest {
             command_line_arguments: self.command_line_arguments.clone().unwrap_or_default(),
             cpu_time_limit: self.cpu_time_limit.unwrap_or(default_cpu).clamp(0.1, 30.0),
             cpu_extra_time: self.cpu_extra_time.unwrap_or(1.0).clamp(0.0, 10.0),
-            wall_time_limit: self.wall_time_limit.unwrap_or(default_wall).clamp(0.5, 45.0),
-            memory_limit_kb: self.memory_limit.unwrap_or(default_mem_kb).clamp(16_000, 1_048_576),
+            wall_time_limit: self
+                .wall_time_limit
+                .unwrap_or(default_wall)
+                .clamp(0.5, 45.0),
+            memory_limit_kb: self
+                .memory_limit
+                .unwrap_or(default_mem_kb)
+                .clamp(16_000, 1_048_576),
             stack_limit_kb: self.stack_limit.unwrap_or(64_000).clamp(1_024, 512_000),
-            max_procs: self.max_processes_and_or_threads.unwrap_or(60).clamp(1, 256),
+            max_procs: self
+                .max_processes_and_or_threads
+                .unwrap_or(60)
+                .clamp(1, 256),
             max_file_size_kb: self.max_file_size.unwrap_or(4096).clamp(64, 65_536),
             redirect_stderr_to_stdout: self.redirect_stderr_to_stdout.unwrap_or(false),
         })
@@ -440,7 +449,10 @@ impl InternalResult {
         {
             obj.insert("status_id".into(), serde_json::json!(self.status.0));
         }
-        if (add_full_meta || requested.as_ref().is_some_and(|s| s.contains("language_id")))
+        if (add_full_meta
+            || requested
+                .as_ref()
+                .is_some_and(|s| s.contains("language_id")))
             && want("language_id")
         {
             obj.insert("language_id".into(), serde_json::json!(self.language_id));
@@ -492,7 +504,10 @@ impl InternalResult {
         {
             obj.insert("created_at".into(), serde_json::json!(self.created_at));
         }
-        if (add_full_meta || requested.as_ref().is_some_and(|s| s.contains("finished_at")))
+        if (add_full_meta
+            || requested
+                .as_ref()
+                .is_some_and(|s| s.contains("finished_at")))
             && want("finished_at")
         {
             obj.insert("finished_at".into(), serde_json::json!(self.finished_at));

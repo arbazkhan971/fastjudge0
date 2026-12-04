@@ -287,12 +287,18 @@ async fn call_tool(
         .total_submissions
         .fetch_add(native_items.len() as u64, Ordering::Relaxed);
     engine.metrics.total_batches.fetch_add(1, Ordering::Relaxed);
-    engine.metrics.in_flight_batches.fetch_add(1, Ordering::Relaxed);
+    engine
+        .metrics
+        .in_flight_batches
+        .fetch_add(1, Ordering::Relaxed);
 
     let mut slots: Vec<Option<InternalResult>> = vec![None; native_items.len()];
     engine.execute_native_batch(&native_items, &mut slots).await;
 
-    engine.metrics.in_flight_batches.fetch_sub(1, Ordering::Relaxed);
+    engine
+        .metrics
+        .in_flight_batches
+        .fetch_sub(1, Ordering::Relaxed);
     engine
         .metrics
         .record_batch_latency_ms(t0.elapsed().as_secs_f64() * 1000.0);
@@ -304,11 +310,19 @@ async fn call_tool(
         .collect();
 
     if name == "execute_code" {
-        Ok(results.into_iter().next().unwrap_or_else(|| serde_json::json!({})))
+        Ok(results
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| serde_json::json!({})))
     } else {
         let passed = results
             .iter()
-            .filter(|r| r.get("status").and_then(|s| s.get("id")).and_then(|id| id.as_u64()) == Some(3))
+            .filter(|r| {
+                r.get("status")
+                    .and_then(|s| s.get("id"))
+                    .and_then(|id| id.as_u64())
+                    == Some(3)
+            })
             .count();
         Ok(serde_json::json!({
             "passed": passed,

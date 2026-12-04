@@ -2,7 +2,7 @@
   "name": "FastJudge0",
   "description": "High-throughput Judge0-compatible code execution sandbox in Rust (19,729 test cases/min on a single 16-vCPU VM using Linux isolate --cg).",
   "url": "https://github.com/arbazkhan971/fastjudge0",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "documentationUrl": "https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/llms-full.txt",
   "capabilities": {
     "streaming": false,
