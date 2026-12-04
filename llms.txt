@@ -10,26 +10,31 @@
 - OpenAPI 3.1 Schema: `GET /openapi.yaml`
 - Compact LLM Index: `GET /llms.txt`
 - Full Self-Contained LLM Reference: `GET /llms-full.txt`
-- Health / Workers / Metrics: `GET /healthz`, `GET /workers`, `GET /metrics`
+- Health / Workers / Metrics: `GET /healthz`, `GET /workers`, `GET /metrics`, `GET /metrics/prometheus`
 
 ## Quickstart
 
+- Docs & Portal: https://arbazkhan971.github.io/fastjudge0/
 - Repo: https://github.com/arbazkhan971/fastjudge0
 - Prerequisite: Linux host with cgroup v1 (`systemd.unified_cgroup_hierarchy=0`) and Docker.
-- Run: `docker compose up -d --build`
+- Run: `docker run -d --name fastjudge0 --privileged --shm-size=4g -p 2358:2358 ghcr.io/arbazkhan971/fastjudge0:latest`
 - Default Base URL: `http://127.0.0.1:2358`
 - Optional Auth: Header `X-Auth-Token: <AUTHN_TOKEN>` or query `?authn_token=<AUTHN_TOKEN>` (discovery & `/healthz` routes are unauthenticated)
 
-## Native Language IDs (Judge0-compatible)
+## Native Language IDs (Judge0-compatible, 11 Native Fast Paths)
 
 - `46`: Bash (5.0.0)
 - `50`: C (GCC 9.2.0)
 - `54`: C++ (GCC 9.2.0)
+- `60`: Go (1.13.5)
 - `62`: Java (OpenJDK 13.0.1)
 - `63`: JavaScript (Node.js 12.14.0)
+- `68`: PHP (7.4.1)
 - `71`: Python (3.8.1)
+- `73`: Rust (1.40.0)
+- `74`: TypeScript (3.7.4)
 - `82`: SQL (SQLite 3.27.2)
-- Any other Judge0 language ID (`60` Go, `68` PHP, `73` Rust, `74` TypeScript, `78` Kotlin, etc.) proxies transparently when `UPSTREAM_JUDGE0_URL` is configured.
+- Any other Judge0 language ID (Kotlin, Ruby, C#, Swift, etc.) proxies transparently when `UPSTREAM_JUDGE0_URL` is configured.
 
 ## HTTP Execution & Registry Files
 
@@ -40,4 +45,7 @@
 - [Stdio MCP Server](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/examples/mcp_server.py): Zero-dependency Python stdio bridge (for local stdio-only MCP clients)
 - [Agent Skill](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/skills/fastjudge0/SKILL.md): Installable `SKILL.md` for Claude Code, Codex, and Antigravity agents
 - [RLVR Batch Eval Example](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/examples/rlvr_batch_eval.py): Parallel GRPO / RLVR rollout evaluation script
+- [Python SDK](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/sdks/python/fastjudge0.py): Zero-dependency stdlib client with `grade_test_cases()`
+- [TypeScript SDK](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/sdks/typescript/fastjudge0.ts): Zero-dependency `fetch` client for Node 18+/Bun/Deno
+- [OpenAI / Anthropic Tool Schemas](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/examples/agent_tool_schemas.json): Copy-pasteable function schemas for agent SDKs
 - [Benchmarks](https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/benchmarks/results_c6a_4xlarge.json): Head-to-head `c6a.4xlarge` measurements vs Stock Judge0 1.13.1

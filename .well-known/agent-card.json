@@ -1,9 +1,9 @@
 {
   "name": "FastJudge0",
-  "description": "High-throughput Judge0-compatible code execution sandbox in Rust (19,729 test cases/min on a single 16-vCPU VM using Linux isolate --cg).",
-  "url": "https://github.com/arbazkhan971/fastjudge0",
-  "version": "0.3.1",
-  "documentationUrl": "https://raw.githubusercontent.com/arbazkhan971/fastjudge0/main/llms-full.txt",
+  "description": "High-throughput Judge0-compatible code execution sandbox in Rust across 11 native fast languages (19,729 test cases/min on a single 16-vCPU VM using Linux isolate --cg).",
+  "url": "https://arbazkhan971.github.io/fastjudge0/",
+  "version": "0.4.0",
+  "documentationUrl": "https://arbazkhan971.github.io/fastjudge0/llms-full.txt",
   "capabilities": {
     "streaming": false,
     "pushNotifications": false,
@@ -22,8 +22,8 @@
     {
       "id": "execute_code",
       "name": "Execute Untrusted Code",
-      "description": "Compile and run Python, Java, C++, C, SQLite, Node.js, or Bash inside an isolate --cg sandbox with optional expected_output check.",
-      "tags": ["sandbox", "code-execution", "python", "java", "cpp", "c", "sql", "judge0"]
+      "description": "Compile and run Bash, C, C++, Go, Java, Node.js, PHP, Python, Rust, TypeScript, or SQLite inside an isolate --cg sandbox with optional expected_output check.",
+      "tags": ["sandbox", "code-execution", "python", "java", "cpp", "go", "rust", "typescript", "judge0"]
     },
     {
       "id": "execute_test_suite",

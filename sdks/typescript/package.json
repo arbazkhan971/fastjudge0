@@ -1,0 +1,25 @@
+{
+  "name": "fastjudge0",
+  "version": "0.4.0",
+  "description": "Zero-dependency TypeScript SDK for FastJudge0 (drop-in high-throughput Judge0 engine in Rust)",
+  "type": "module",
+  "main": "./fastjudge0.ts",
+  "types": "./fastjudge0.ts",
+  "exports": {
+    ".": "./fastjudge0.ts"
+  },
+  "keywords": [
+    "judge0",
+    "fastjudge0",
+    "sandbox",
+    "code-execution",
+    "mcp",
+    "rlvr"
+  ],
+  "homepage": "https://arbazkhan971.github.io/fastjudge0/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arbazkhan971/fastjudge0.git"
+  },
+  "license": "MIT"
+}

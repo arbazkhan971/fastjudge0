@@ -84,7 +84,7 @@ Execute unit-test suite (`execute_test_suite`):
 - `GET /submissions/batch?tokens=t1,t2&base64_encoded=true`
 - `DELETE /submissions/{token}`
 - `GET /languages`, `GET /languages/all`, `GET /languages/{id}`
-- `GET /statuses`, `GET /workers`, `GET /metrics`, `GET /config_info`, `GET /about`
+- `GET /statuses`, `GET /workers`, `GET /metrics`, `GET /metrics/prometheus`, `GET /config_info`, `GET /about`
 
 Supported request fields: `language_id` (int or string), `source_code`, `stdin`, `expected_output`, `compiler_options`, `command_line_arguments`, `cpu_time_limit` (default `5.0`), `cpu_extra_time` (`1.0`), `wall_time_limit` (`10.0`), `memory_limit` (`128000` KB), `stack_limit` (`64000` KB), `max_processes_and_or_threads` (`60`), `max_file_size` (`4096` KB), `redirect_stderr_to_stdout` (`false`).
 

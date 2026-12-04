@@ -43,12 +43,12 @@ pub fn mcp_tools_json() -> serde_json::Value {
     serde_json::json!([
         {
             "name": "execute_code",
-            "description": "Execute untrusted code inside a FastJudge0 Linux isolate --cg sandbox. Native fast language_id values: 71=Python3, 62=Java13, 54=C++, 50=C, 82=SQLite, 63=NodeJS, 46=Bash.",
+            "description": "Execute untrusted code inside a FastJudge0 Linux isolate --cg sandbox. Native fast language_id values: 46=Bash, 50=C, 54=C++, 60=Go, 62=Java13, 63=NodeJS, 68=PHP, 71=Python3, 73=Rust, 74=TypeScript, 82=SQLite.",
             "inputSchema": {
                 "type": "object",
                 "required": ["language_id", "source_code"],
                 "properties": {
-                    "language_id": {"type": "integer", "description": "Judge0 language ID (e.g. 71=Python3, 62=Java13, 54=C++)"},
+                    "language_id": {"type": "integer", "description": "Judge0 language ID (46=Bash, 50=C, 54=C++, 60=Go, 62=Java13, 63=NodeJS, 68=PHP, 71=Python3, 73=Rust, 74=TypeScript, 82=SQLite)"},
                     "source_code": {"type": "string"},
                     "stdin": {"type": "string", "default": ""},
                     "expected_output": {"type": "string"},
@@ -190,7 +190,7 @@ async fn call_tool(
 
     if lookup_native_language(lang_id).is_none() {
         return Err(format!(
-            "language_id {} is not in native MCP sandbox set (46,50,54,62,63,71,82)",
+            "language_id {} is not in native MCP sandbox set (46,50,54,60,62,63,68,71,73,74,82)",
             lang_id
         ));
     }

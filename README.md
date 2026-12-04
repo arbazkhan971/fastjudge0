@@ -61,9 +61,9 @@ Head-to-head comparison on an identical `c6a.4xlarge` (`judge0/judge0:1.13.1`, `
 ```mermaid
 flowchart LR
   Client["Client (Judge0 HTTP API)"] --> API["FastJudge0 (Rust / Axum / Tokio)"]
-  API -->|"Native: Py, Java, C, C++, SQL, JS, Bash"| Group["Group batch by (lang, source, flags)"]
-  API -->|"Rare languages (Go, Rust, PHP...)"| Upstream["Transparent Proxy -> Stock Judge0"]
-  Group -->|"Compiled (Java, C, C++)"| CC["Compile-Once /dev/shm Cache (OnceCell dedup, timeouts never cached)"]
+  API -->|"Native: Bash, C, C++, Go, Java, JS, PHP, Py, Rust, TS, SQL"| Group["Group batch by (lang, source, flags)"]
+  API -->|"Rare languages (Kotlin, Ruby, C#...)"| Upstream["Transparent Proxy -> Stock Judge0"]
+  Group -->|"Compiled (Java, C, C++, Go, Rust, TS)"| CC["Compile-Once /dev/shm Cache (OnceCell dedup, timeouts never cached)"]
   CC --> Pool["Pre-warmed isolate --cg Box Pool (in-RAM clean)"]
   Group -->|"Interpreted / SQL"| Pool
   Pool --> Harness{"N >= 2 cases?"}
@@ -72,11 +72,12 @@ flowchart LR
   Multi -->|"On TLE / OOM / Crash"| Fallback["Automatic Per-Case isolate Fallback"]
 ```
 
-1. **Compile Once + `/dev/shm` Artifact Cache:** Compiled submissions (`Java`, `C`, `C++`) compile **once per program** with concurrent `OnceCell` deduplication stored in tmpfs (`/dev/shm`). Only genuine compile errors are cached — compilation timeouts (`TO`) are *never* cached.
+1. **Compile Once + `/dev/shm` Artifact Cache:** Compiled submissions (`Java`, `C`, `C++`, `Go`, `Rust`, `TypeScript`) compile **once per program** with concurrent `OnceCell` deduplication stored in tmpfs (`/dev/shm`). Only genuine compile errors are cached — compilation timeouts (`TO`) are *never* cached.
 2. **In-Sandbox Multi-Case Execution (Zero Cross-Case State Bleed):**
    - **Java (`62`):** Boots one OpenJDK 13 JVM inside `isolate --cg` (`-XX:TieredStopAtLevel=1 -Xshare:auto -XX:+UseSerialGC`) and loads each test case inside a fresh **`URLClassLoader(..., PlatformClassLoader)`** + `SecurityManager` trapping `System.exit()` — guaranteeing static-field isolation across cases. Any TLE, `OutOfMemoryError`, or `StackOverflowError` halts the batch JVM and falls back automatically to individual per-case `isolate --cg` runs for remaining cases.
    - **Python (`71`):** Compiles AST once inside `isolate`, then `os.fork()`s per test case with strict `RLIMIT_CPU` and wall-time `wait4()` enforcement.
-   - **C (`50`), C++ (`54`), SQLite (`82`):** Executes all N cases inside one sandbox against `./a.out` or a fresh `db.sqlite` per case.
+   - **C (`50`), C++ (`54`), Go (`60`), Rust (`73`), SQLite (`82`):** Executes all N cases inside one sandbox against `./a.out`, `./main`, or a fresh `db.sqlite` per case.
+   - **Bash (`46`), JavaScript (`63`), PHP (`68`), TypeScript (`74`):** Execute concurrently across the pre-warmed `isolate --cg` pool (`tsc` compiles TypeScript once and runs via Node 12).
 3. **Pre-Warmed `isolate` Box Pool:** Initializes `WORKERS` cgroup v1 boxes on boot (in **~33 ms** total), resetting cgroup limits cleanly and wiping box workspaces in memory instead of spawning `--init`/`--cleanup` cgroup teardown on every test case.
 4. **Full Judge0 1.13.1 Wire Compatibility + Upstream Proxy:** Implements `/submissions` (both single and `/submissions/batch`), `/submissions/:token` (`GET` & `DELETE`), `/languages` (`/languages/all`, `/languages/:id`), `/statuses`, `/about`, `/config_info`, `/workers`, `?base64_encoded=true|false|1|0`, `?fields=...` (`*` or comma-separated subset), `?authn_token=...` / `X-Auth-Token`, `redirect_stderr_to_stdout`, and per-submission resource limits (`cpu_time_limit`, `cpu_extra_time`, `wall_time_limit`, `memory_limit`, `stack_limit`, `max_processes_and_or_threads`, `max_file_size`), returning terminal verdicts inline on `POST` while transparently proxying unsupported languages to an optional `UPSTREAM_JUDGE0_URL`.
 
@@ -160,8 +161,10 @@ When FastJudge0 is running, point any MCP Streamable HTTP or A2A agent directly 
 - **OpenAPI 3.1 Schema:** [`GET /openapi.yaml`](openapi.yaml)
 - **LLM Discovery Indexes:** [`GET /llms.txt`](llms.txt) & [`GET /llms-full.txt`](llms-full.txt)
 
-### 2. Repo & Registry Discovery Manifests
-- **Official MCP Registry:** [`server.json`](server.json) & **Smithery:** [`smithery.yaml`](smithery.yaml)
+### 2. Repo, SDKs & Registry Discovery Manifests
+- **Live Portal & Agent Index:** [https://arbazkhan971.github.io/fastjudge0/](https://arbazkhan971.github.io/fastjudge0/) (`llms.txt`, `llms-full.txt`, `openapi.yaml`, `.well-known/agent-card.json`)
+- **Zero-Dep SDKs & Tool Schemas:** [`sdks/python/fastjudge0.py`](sdks/python/fastjudge0.py) · [`sdks/typescript/fastjudge0.ts`](sdks/typescript/fastjudge0.ts) · [`examples/agent_tool_schemas.json`](examples/agent_tool_schemas.json)
+- **Official MCP Registry:** [`server.json`](server.json) (`io.github.arbazkhan971/fastjudge0`) & **Smithery:** [`smithery.yaml`](smithery.yaml)
 - **Installable Agent Skill:** [`skills/fastjudge0/SKILL.md`](skills/fastjudge0/SKILL.md)
 - **RLVR / GRPO Batch Reward Script:** [`examples/rlvr_batch_eval.py`](examples/rlvr_batch_eval.py)
 - **Stdio MCP Bridge (for local stdio-only clients):** [`examples/mcp_server.py`](examples/mcp_server.py)
@@ -207,15 +210,16 @@ When FastJudge0 is running, point any MCP Streamable HTTP or A2A agent directly 
   The upstream `judge0/judge0:1.13.1` base image bundles `isolate 1.8.1`, which reads cgroup v1 `memory` + `cpuacct` controllers. Booting the host kernel with `systemd.unified_cgroup_hierarchy=0` (standard for Judge0 deployments) gives full `--cg` accounting.
 - **What if I cannot share an `isolate` box across test cases of the same submission?**  
   Set `BATCH_HARNESS_ENABLED=false`. FastJudge0 still runs your compile-once `/dev/shm` cache and pre-warmed box pool while isolating every single test case in its own `isolate --cg --run` call.
-- **What happens to languages beyond the 7 native fast-path ones?**  
-  Set `UPSTREAM_JUDGE0_URL=http://127.0.0.1:2359` pointing to a lightweight stock Judge0 instance (`COUNT=2`); Go, Rust, PHP, Kotlin, TypeScript, etc. proxy automatically without changing clients.
+- **What happens to languages beyond the 11 native fast-path ones?**  
+  Set `UPSTREAM_JUDGE0_URL=http://127.0.0.1:2359` pointing to a lightweight stock Judge0 instance (`COUNT=2`); Kotlin, Ruby, C#, Swift, Haskell, etc. proxy automatically without changing clients.
 
 ---
 
 ## Roadmap & Project Docs
 
-- [ ] Native batch harnesses for **Go, Rust, TypeScript, and Node.js**
-- [ ] Prometheus `/metrics` exposition alongside JSON telemetry
+- [x] Native fast paths & batch harnesses for **Go (`60`), Rust (`73`), TypeScript (`74`), and PHP (`68`)**
+- [x] Prometheus `GET /metrics/prometheus` + `Accept: text/plain` content negotiation
+- [x] Zero-dependency Python & TypeScript SDKs (`sdks/python`, `sdks/typescript`) + OpenAI/Anthropic schemas
 - [ ] Pre-built multi-arch (`amd64` + `arm64`) images on `ghcr.io`
 
 - Security Model & Vulnerability Disclosure: [SECURITY.md](SECURITY.md)

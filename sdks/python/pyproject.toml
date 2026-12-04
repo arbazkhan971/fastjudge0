@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fastjudge0"
+version = "0.4.0"
+description = "Zero-dependency Python SDK for FastJudge0 (drop-in high-throughput Judge0 engine in Rust)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Arbaz Khan" }]
+keywords = ["judge0", "fastjudge0", "sandbox", "code-execution", "mcp", "rlvr"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://arbazkhan971.github.io/fastjudge0/"
+Repository = "https://github.com/arbazkhan971/fastjudge0"
+Issues = "https://github.com/arbazkhan971/fastjudge0/issues"
+
+[tool.setuptools]
+py-modules = ["fastjudge0"]

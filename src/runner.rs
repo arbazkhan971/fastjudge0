@@ -169,6 +169,8 @@ impl Engine {
                 | NativeKind::Python
                 | NativeKind::C
                 | NativeKind::Cpp
+                | NativeKind::Go
+                | NativeKind::Rust
                 | NativeKind::Sql
         );
         if self.cfg.batch_harness_enabled
@@ -247,6 +249,27 @@ impl Engine {
                 v.push(spec.source_file.to_string());
                 v
             }
+            NativeKind::Go => {
+                let mut v = vec![
+                    "/usr/local/go-1.13.5/bin/go".to_string(),
+                    "build".to_string(),
+                ];
+                v.extend(opts_parts);
+                v.push(spec.source_file.to_string());
+                v
+            }
+            NativeKind::Rust => {
+                let mut v = vec!["/usr/local/rust-1.40.0/bin/rustc".to_string()];
+                v.extend(opts_parts);
+                v.push(spec.source_file.to_string());
+                v
+            }
+            NativeKind::TypeScript => {
+                let mut v = vec!["/usr/bin/tsc".to_string()];
+                v.extend(opts_parts);
+                v.push(spec.source_file.to_string());
+                v
+            }
             _ => return Err("not a compiled language".to_string()),
         };
 
@@ -260,14 +283,18 @@ impl Engine {
             memory_kb: 512_000,
             stack_kb: 64_000,
             max_procs: 60,
-            max_file_size_kb: 8192,
+            max_file_size_kb: 32_768,
             stdin_rel: None,
             stdout_rel: Some(cout_rel),
             stderr_rel: Some(cerr_rel),
-            extra_env: &[(
-                "LD_LIBRARY_PATH",
-                "/usr/local/gcc-9.2.0/lib64:/usr/local/gcc-9.2.0/lib",
-            )],
+            extra_env: &[
+                (
+                    "LD_LIBRARY_PATH",
+                    "/usr/local/gcc-9.2.0/lib64:/usr/local/gcc-9.2.0/lib",
+                ),
+                ("GOCACHE", "/tmp/.cache/go-build"),
+                ("GOPATH", "/tmp/go"),
+            ],
             argv: &argv_refs,
         })
         .await;
@@ -330,7 +357,11 @@ impl Engine {
             }
             let target = tmp_dest.join(&fname);
             fs::copy(&p, &target).map_err(|e| format!("copy artifact: {}", e))?;
-            let perm = if name == "a.out" { 0o755 } else { 0o644 };
+            let perm = if name == "a.out" || name == "main" {
+                0o755
+            } else {
+                0o644
+            };
             let _ = fs::set_permissions(&target, fs::Permissions::from_mode(perm));
         }
         let _ = fs::set_permissions(&tmp_dest, fs::Permissions::from_mode(0o755));
@@ -371,9 +402,11 @@ impl Engine {
             if copy_dir_files(cdir, box_dir).is_err() {
                 return None;
             }
-            if fs::metadata(box_dir.join("a.out")).is_ok() {
-                let _ =
-                    fs::set_permissions(box_dir.join("a.out"), fs::Permissions::from_mode(0o755));
+            for bin in ["a.out", "main"] {
+                if fs::metadata(box_dir.join(bin)).is_ok() {
+                    let _ =
+                        fs::set_permissions(box_dir.join(bin), fs::Permissions::from_mode(0o755));
+                }
             }
         } else {
             let src_path = box_dir.join(spec.source_file);
@@ -464,6 +497,24 @@ impl Engine {
                     wall_s_str,
                 ],
                 req_procs,
+            ),
+            NativeKind::Go | NativeKind::Rust => (
+                vec![
+                    "/usr/local/python-3.8.1/bin/python3".to_string(),
+                    format!("{}/batch_exec.py", HARNESS_DIR),
+                    "bin".to_string(),
+                    "./main".to_string(),
+                    "_fj_in".to_string(),
+                    "_fj_out".to_string(),
+                    n_str,
+                    cpu_s_str,
+                    wall_s_str,
+                ],
+                if spec.kind == NativeKind::Go {
+                    req_procs.max(80)
+                } else {
+                    req_procs
+                },
             ),
             NativeKind::Sql => (
                 vec![
@@ -633,9 +684,11 @@ impl Engine {
             if let Err(e) = copy_dir_files(cdir, box_dir) {
                 return self.internal_error(spec.id, &format!("copy compiled artifacts: {}", e));
             }
-            if fs::metadata(box_dir.join("a.out")).is_ok() {
-                let _ =
-                    fs::set_permissions(box_dir.join("a.out"), fs::Permissions::from_mode(0o755));
+            for bin in ["a.out", "main"] {
+                if fs::metadata(box_dir.join(bin)).is_ok() {
+                    let _ =
+                        fs::set_permissions(box_dir.join(bin), fs::Permissions::from_mode(0o755));
+                }
             }
         } else {
             let src_path = box_dir.join(spec.source_file);
@@ -673,6 +726,11 @@ impl Engine {
                 v.extend(cmd_args);
                 (v, in_rel)
             }
+            NativeKind::Go | NativeKind::Rust => {
+                let mut v = vec!["./main".to_string()];
+                v.extend(cmd_args);
+                (v, in_rel)
+            }
             NativeKind::Java => {
                 let mut v = vec![
                     format!("{}/java", JAVA_HOME_BIN),
@@ -692,10 +750,26 @@ impl Engine {
                 v.extend(cmd_args);
                 (v, in_rel)
             }
+            NativeKind::Php => {
+                let mut v = vec![
+                    "/usr/local/php-7.4.1/bin/php".to_string(),
+                    spec.source_file.to_string(),
+                ];
+                v.extend(cmd_args);
+                (v, in_rel)
+            }
             NativeKind::Python => {
                 let mut v = vec![
                     "/usr/local/python-3.8.1/bin/python3".to_string(),
                     spec.source_file.to_string(),
+                ];
+                v.extend(cmd_args);
+                (v, in_rel)
+            }
+            NativeKind::TypeScript => {
+                let mut v = vec![
+                    "/usr/local/node-12.14.0/bin/node".to_string(),
+                    "script.js".to_string(),
                 ];
                 v.extend(cmd_args);
                 (v, in_rel)
@@ -709,6 +783,11 @@ impl Engine {
             }
         };
 
+        let max_procs = if spec.kind == NativeKind::Go {
+            sub.max_procs.max(64)
+        } else {
+            sub.max_procs
+        };
         let argv_refs: Vec<&str> = argv_owned.iter().map(|s| s.as_str()).collect();
         let meta = match run_isolate(IsolateRunOpts {
             box_id: lease.box_id,
@@ -718,7 +797,7 @@ impl Engine {
             wall_time_s: sub.wall_time_limit,
             memory_kb: sub.memory_limit_kb,
             stack_kb: sub.stack_limit_kb,
-            max_procs: sub.max_procs,
+            max_procs,
             max_file_size_kb: sub.max_file_size_kb,
             stdin_rel: Some(stdin_choice),
             stdout_rel: Some(out_rel),

@@ -53,6 +53,7 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
         .route("/config_info", get(config_info))
         .route("/workers", get(list_workers))
         .route("/metrics", get(get_metrics))
+        .route("/metrics/prometheus", get(get_metrics_prometheus))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&engine),
             auth_middleware,
@@ -168,8 +169,26 @@ async fn list_statuses() -> impl IntoResponse {
     Json(all_statuses_json())
 }
 
-async fn get_metrics(State(engine): State<Arc<Engine>>) -> impl IntoResponse {
-    Json(engine.metrics.snapshot(engine.cfg.workers))
+async fn get_metrics(State(engine): State<Arc<Engine>>, headers: HeaderMap) -> Response {
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if accept.contains("text/plain") || accept.contains("application/openmetrics-text") {
+        return get_metrics_prometheus(State(engine)).await;
+    }
+    Json(engine.metrics.snapshot(engine.cfg.workers)).into_response()
+}
+
+async fn get_metrics_prometheus(State(engine): State<Arc<Engine>>) -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        engine.metrics.prometheus_text(engine.cfg.workers),
+    )
+        .into_response()
 }
 
 async fn list_workers(State(engine): State<Arc<Engine>>) -> impl IntoResponse {
@@ -1007,5 +1026,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
+
+        // Prometheus & 11 native languages checks
+        let langs: Vec<serde_json::Value> = client
+            .get(format!("{}/languages", base))
+            .header("X-Auth-Token", "secret123")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(langs.len(), 11);
+
+        let prom = client
+            .get(format!("{}/metrics/prometheus", base))
+            .header("X-Auth-Token", "secret123")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(prom.status(), 200);
+        let prom_body = prom.text().await.unwrap();
+        assert!(prom_body.contains("fastjudge0_submissions_total"));
+
+        let prom_neg = client
+            .get(format!("{}/metrics", base))
+            .header("X-Auth-Token", "secret123")
+            .header("Accept", "text/plain")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(prom_neg.status(), 200);
+        assert!(prom_neg
+            .text()
+            .await
+            .unwrap()
+            .contains("# TYPE fastjudge0_workers_total gauge"));
     }
 }

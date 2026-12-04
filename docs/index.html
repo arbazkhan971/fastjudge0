@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FastJudge0 — Drop-In Judge0 Engine in Rust | 19,728 Cases/Min &amp; Built-In MCP</title>
+  <meta name="description" content="Single-binary Rust Judge0-compatible code execution engine with compile-once artifact caching, multi-case isolate batching, Prometheus metrics, and native /mcp Streamable HTTP." />
+  <link rel="alternate" type="text/plain" title="llms.txt" href="./llms.txt" />
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #131823;
+      --border: #232c3d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --code-bg: #0f141e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 48px 20px 80px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 36px; }
+    .brand { font-weight: 700; font-size: 1.15rem; letter-spacing: -0.02em; }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; background: rgba(56,189,248,0.12); color: var(--accent); border: 1px solid rgba(56,189,248,0.3); }
+    nav a { color: var(--muted); text-decoration: none; margin-left: 16px; font-size: 0.92rem; }
+    nav a:hover { color: var(--text); }
+    h1 { font-size: clamp(2rem, 4.2vw, 3rem); line-height: 1.12; letter-spacing: -0.03em; margin: 0 0 14px; }
+    .lead { font-size: 1.1rem; color: var(--muted); max-width: 740px; margin: 0 0 28px; }
+    .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 40px; }
+    .btn { display: inline-block; padding: 10px 18px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 0.95rem; }
+    .btn-primary { background: var(--accent); color: #07131d; }
+    .btn-ghost { border: 1px solid var(--border); color: var(--text); background: var(--panel); }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin-bottom: 36px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+    .stat-val { font-size: 1.65rem; font-weight: 700; color: var(--green); letter-spacing: -0.02em; }
+    .stat-lbl { font-size: 0.85rem; color: var(--muted); margin-top: 4px; }
+    h2 { font-size: 1.35rem; margin: 36px 0 12px; letter-spacing: -0.01em; }
+    pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; padding: 16px; overflow-x: auto; font-size: 0.88rem; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #c9d1d9; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .links li { margin: 8px 0; }
+    .links a { color: var(--accent); text-decoration: none; }
+    .links a:hover { text-decoration: underline; }
+    img.chart { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--border); background: #0f141e; margin-top: 10px; }
+    footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.88rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">⚡ FastJudge0 <span class="badge">v0.4.0</span></div>
+      <nav>
+        <a href="https://github.com/arbazkhan971/fastjudge0">GitHub</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="./openapi.yaml">OpenAPI</a>
+        <a href="./.well-known/agent-card.json">A2A Card</a>
+        <a href="./server.json">MCP server.json</a>
+      </nav>
+    </header>
+
+    <h1>19,728 cases/min on Judge0 API.<br/>Single Rust binary. Zero Redis. Zero Rails.</h1>
+    <p class="lead">
+      Drop-in, wire-compatible Judge0 code execution engine written in Rust using Linux <code>isolate --cg</code>.
+      Ships compile-once artifact caching, multi-case batch harnesses across 11 native fast languages,
+      Prometheus <code>/metrics/prometheus</code>, and a built-in MCP Streamable HTTP endpoint (<code>POST /mcp</code>).
+    </p>
+
+    <div class="cta">
+      <a class="btn btn-primary" href="https://github.com/arbazkhan971/fastjudge0">View on GitHub</a>
+      <a class="btn btn-ghost" href="./llms.txt">Read llms.txt (For AI Agents)</a>
+      <a class="btn btn-ghost" href="./benchmarks/results_c6a_4xlarge.json">Raw Benchmark JSON</a>
+    </div>
+
+    <div class="stats">
+      <div class="card">
+        <div class="stat-val">19,728.9 / min</div>
+        <div class="stat-lbl">Sustained mixed-language surge on 16 vCPU (0 errors)</div>
+      </div>
+      <div class="card">
+        <div class="stat-val">75.1x Python</div>
+        <div class="stat-lbl">Plus 20.2x–28.9x Java &amp; 17.5x C++ vs stock Judge0</div>
+      </div>
+      <div class="card">
+        <div class="stat-val">24 / 24 Parity</div>
+        <div class="stat-lbl">Exact 1-to-1 verdict match vs judge0/judge0:1.13.1</div>
+      </div>
+      <div class="card">
+        <div class="stat-val">11 Languages</div>
+        <div class="stat-lbl">Bash, C, C++, Go, Java, JS, PHP, Python, Rust, TS, SQL</div>
+      </div>
+    </div>
+
+    <h2>1-Command Quickstart</h2>
+    <pre><code>docker run -d --name fastjudge0 --privileged -p 2358:2358 \
+  -e FASTJUDGE0_WORKERS=16 \
+  ghcr.io/arbazkhan971/fastjudge0:latest</code></pre>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Built-In MCP Endpoint</h3>
+        <pre><code>{
+  "mcpServers": {
+    "fastjudge0": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:2358/mcp"
+    }
+  }
+}</code></pre>
+      </div>
+      <div class="card">
+        <h3>Zero-Dep Python &amp; TS SDKs</h3>
+        <pre><code>from fastjudge0 import FastJudge0Client
+c = FastJudge0Client("http://localhost:2358")
+print(c.grade_test_cases("print(int(input())*2)", 71,
+  [{"stdin": "21\n", "expected_output": "42\n"}]))</code></pre>
+      </div>
+    </div>
+
+    <h2>Verified Benchmark (c6a.4xlarge vs Stock Judge0 1.13.1)</h2>
+    <img class="chart" src="./assets/benchmark_chart.svg" alt="FastJudge0 vs Stock Judge0 1.13.1 throughput comparison chart" />
+
+    <h2>For AI Agents, Tool Routers &amp; Crawlers</h2>
+    <div class="card">
+      <ul class="links">
+        <li><a href="./llms.txt">llms.txt</a> — concise AI-readable capability index</li>
+        <li><a href="./llms-full.txt">llms-full.txt</a> — complete architecture, endpoints, and schema reference</li>
+        <li><a href="./openapi.yaml">openapi.yaml</a> — OpenAPI 3.1 specification (REST + Prometheus + MCP)</li>
+        <li><a href="./.well-known/agent-card.json">.well-known/agent-card.json</a> — Agent2Agent discovery card</li>
+        <li><a href="./.well-known/ai-plugin.json">.well-known/ai-plugin.json</a> — AI plugin manifest</li>
+        <li><a href="./server.json">server.json</a> — Official MCP Registry manifest (<code>io.github.arbazkhan971/fastjudge0</code>)</li>
+      </ul>
+    </div>
+
+    <footer>
+      MIT Licensed · <a href="https://github.com/arbazkhan971/fastjudge0" style="color:var(--accent)">github.com/arbazkhan971/fastjudge0</a>
+    </footer>
+  </div>
+</body>
+</html>

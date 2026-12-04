@@ -1,10 +1,11 @@
 openapi: 3.1.0
 info:
   title: FastJudge0 API
-  version: 0.3.1
+  version: 0.4.0
   description: >
     Drop-in, Judge0 1.13.1-compatible sandboxed code execution engine in Rust
-    with native Streamable HTTP MCP (/mcp), A2A Agent Card (/.well-known/agent-card.json),
+    across 11 native fast languages with Prometheus /metrics/prometheus,
+    Streamable HTTP MCP (/mcp), A2A Agent Card (/.well-known/agent-card.json),
     and llms.txt discovery.
   license:
     name: MIT
@@ -223,10 +224,20 @@ paths:
           description: Worker telemetry
   /metrics:
     get:
-      summary: Engine throughput, latency, and compile cache telemetry
+      summary: Engine throughput, latency, and compile cache telemetry (JSON or Prometheus via Accept header)
       responses:
         "200":
-          description: JSON metrics snapshot
+          description: JSON metrics snapshot or Prometheus exposition text
+  /metrics/prometheus:
+    get:
+      summary: Prometheus / OpenMetrics text exposition endpoint
+      responses:
+        "200":
+          description: Prometheus text metrics (version 0.0.4)
+          content:
+            text/plain:
+              schema:
+                type: string
   /about:
     get:
       summary: Engine version metadata

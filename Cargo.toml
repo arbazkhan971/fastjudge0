@@ -1,13 +1,15 @@
 [package]
 name = "fastjudge0"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 description = "Drop-in, Judge0-compatible code execution engine in Rust using Linux isolate --cg"
+documentation = "https://arbazkhan971.github.io/fastjudge0/"
 repository = "https://github.com/arbazkhan971/fastjudge0"
 readme = "README.md"
 keywords = ["judge0", "sandbox", "code-execution", "mcp", "isolate"]
 categories = ["command-line-utilities", "web-programming::http-server", "virtualization"]
+exclude = ["assets/", "benchmarks/", "docs/", "sdks/", "examples/"]
 
 [dependencies]
 axum = "0.7"

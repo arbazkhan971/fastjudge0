@@ -2,6 +2,14 @@
 
 All notable changes to FastJudge0 are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] - 2026-12-04
+
+### Added
+- Native fast paths expanding coverage from 7 to **11 Judge0 languages**: **Go `60`** (`1.13.5` + multi-case batch harness), **PHP `68`** (`7.4.1`), **Rust `73`** (`1.40.0` + multi-case batch harness), and **TypeScript `74`** (`tsc 3.7.4` compile-once cache + Node `12.14.0`).
+- **Prometheus / OpenMetrics telemetry:** `GET /metrics/prometheus` and `Accept: text/plain` negotiation on `GET /metrics` exposing submission counters, compile cache hit/miss rates, active/idle workers, and batch latency quantiles (`p50`, `p95`, `p99`).
+- **Zero-dependency SDKs & Agent Schemas:** `sdks/python/fastjudge0.py` (`pyproject.toml`), `sdks/typescript/fastjudge0.ts` (`package.json`), and `examples/agent_tool_schemas.json` for OpenAI & Anthropic tool calling.
+- **GitHub Pages Portal (`.github/workflows/pages.yml`):** Live landing page + static hosting of `llms.txt`, `llms-full.txt`, `openapi.yaml`, `server.json`, `.well-known/agent-card.json`, and benchmark JSON.
+
 ## [0.3.1] - 2026-12-04
 
 ### Fixed
