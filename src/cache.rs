@@ -325,33 +325,43 @@ fn approx_result_bytes(res: &InternalResult) -> u64 {
     (out + err + comp + msg + 256) as u64
 }
 
+fn truncate_utf8_shrink(s: &mut String, cap: usize) {
+    if s.len() > cap {
+        let mut end = cap;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    s.shrink_to_fit();
+}
+
 fn fit_result_to_budget(mut res: InternalResult, max_bytes: u64) -> InternalResult {
     if approx_result_bytes(&res) <= max_bytes {
         return res;
     }
-    let slice_cap = (max_bytes.saturating_sub(1024) / 3) as usize;
+    let slice_cap = (max_bytes.saturating_sub(1536) / 3) as usize;
     if let Some(ref mut out) = res.stdout {
         if out.len() > slice_cap {
             out.truncate(slice_cap);
         }
+        out.shrink_to_fit();
     }
     if let Some(ref mut err) = res.stderr {
         if err.len() > slice_cap {
             err.truncate(slice_cap);
         }
+        err.shrink_to_fit();
     }
     if let Some(ref mut comp) = res.compile_output {
-        if comp.len() > slice_cap {
-            let mut end = slice_cap;
-            while end > 0 && !comp.is_char_boundary(end) {
-                end -= 1;
-            }
-            comp.truncate(end);
-        }
+        truncate_utf8_shrink(comp, slice_cap);
     }
     let note = "Output truncated in RAM to fit TOKEN_MAX_BYTES";
     res.message = Some(match res.message.take() {
-        Some(m) if !m.is_empty() => format!("{} ({})", m, note),
+        Some(mut m) if !m.is_empty() => {
+            truncate_utf8_shrink(&mut m, 900);
+            format!("{} ({})", m, note)
+        }
         _ => note.to_string(),
     });
     res
@@ -404,8 +414,11 @@ impl TokenStore {
                             "ALTER TABLE submissions ADD COLUMN is_pending INTEGER NOT NULL DEFAULT 0",
                             [],
                         );
-                        // Any IN_QUEUE row left from a crashed/restarted process can never complete.
-                        let _ = conn.execute("DELETE FROM submissions WHERE is_pending = 1", []);
+                        // Any IN_QUEUE row left from a crashed/restarted process (including pre-upgrade schemas) can never complete.
+                        let _ = conn.execute(
+                            "DELETE FROM submissions WHERE is_pending = 1 OR instr(CAST(payload AS TEXT), '\"status\":1') > 0",
+                            [],
+                        );
                         Some(Arc::new(StdMutex::new(conn)))
                     }
                 }
@@ -800,16 +813,35 @@ impl TokenStore {
         let now = unix_now_secs();
         let removed = self.sweep_mem_expired(now);
         if let Some(db) = &self.db {
+            let stale_keys: Vec<String> = self
+                .stale_pending_deletes
+                .iter()
+                .map(|e| e.key().clone())
+                .collect();
             let db_c = Arc::clone(db);
-            let _ = tokio::task::spawn_blocking(move || {
+            let reconciled = tokio::task::spawn_blocking(move || -> Vec<String> {
+                let mut cleared = Vec::new();
                 if let Ok(conn) = db_c.lock() {
                     let _ = conn.execute(
                         "DELETE FROM submissions WHERE expires_at < ?1",
                         params![now],
                     );
+                    for k in stale_keys {
+                        if conn
+                            .execute("DELETE FROM submissions WHERE token = ?1", params![k])
+                            .is_ok()
+                        {
+                            cleared.push(k);
+                        }
+                    }
                 }
+                cleared
             })
-            .await;
+            .await
+            .unwrap_or_default();
+            for k in reconciled {
+                self.stale_pending_deletes.remove(&k);
+            }
         }
         removed
     }
