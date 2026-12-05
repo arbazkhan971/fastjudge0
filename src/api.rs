@@ -119,6 +119,7 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/ui", get(serve_ui))
+        .route("/ui/app.js", get(serve_ui_js))
         .route("/llms.txt", get(serve_llms_txt))
         .route("/llms-full.txt", get(serve_llms_full_txt))
         .route("/openapi.yaml", get(serve_openapi_yaml))
@@ -135,12 +136,25 @@ async fn serve_ui() -> impl IntoResponse {
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+                "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
             ),
             (header::X_FRAME_OPTIONS, "DENY"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         include_str!("ui.html"),
+    )
+}
+
+async fn serve_ui_js() -> impl IntoResponse {
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        include_str!("ui.js"),
     )
 }
 
@@ -686,70 +700,79 @@ async fn submit_batch(
             }
         }
     } else if stop_early {
-        engine
-            .execute_native_batch(&native_items, &mut slots, true)
-            .await;
-        let mut first_fail_idx: Option<usize> = None;
-        for (i, s) in slots.iter().enumerate() {
-            if let Some(r) = s {
-                if r.status != Judge0Status::ACCEPTED && first_fail_idx.is_none() {
-                    first_fail_idx = Some(i);
+        let mut failed = false;
+        let mut native_by_idx: HashMap<usize, crate::types::DecodedSubmission> =
+            native_items.into_iter().collect();
+        let mut upstream_by_idx: HashMap<usize, SubmissionRequest> =
+            upstream_items.into_iter().collect();
+
+        for (idx, wire_slot) in wire_slots.iter_mut().enumerate().take(total) {
+            if failed {
+                let lang_id = native_by_idx
+                    .get(&idx)
+                    .map(|d| d.language_id)
+                    .or_else(|| upstream_by_idx.get(&idx).map(|r| r.language_id))
+                    .unwrap_or(0);
+                let skipped_at = utc_now_iso();
+                let skip = InternalResult {
+                    token: TokenStore::new_token(),
+                    language_id: lang_id,
+                    status: Judge0Status::RUNTIME_OTHER,
+                    stdout: None,
+                    stderr: None,
+                    compile_output: None,
+                    message: Some("Skipped (stop_on_first_failure)".to_string()),
+                    time: None,
+                    wall_time: None,
+                    memory: None,
+                    exit_code: None,
+                    exit_signal: None,
+                    created_at: skipped_at.clone(),
+                    finished_at: skipped_at,
+                };
+                if native_by_idx.contains_key(&idx) {
+                    engine.tokens.put(skip.clone()).await;
                 }
+                *wire_slot = Some(skip.to_wire_value(b64, fields_opt));
+                continue;
             }
-        }
-        let earliest_upstream = upstream_items
-            .iter()
-            .map(|(i, _)| *i)
-            .min()
-            .unwrap_or(usize::MAX);
-        if first_fail_idx.is_some_and(|fi| fi < earliest_upstream) {
-            let skipped_at = utc_now_iso();
-            for (orig_idx, up_req) in upstream_items {
-                wire_slots[orig_idx] = Some(
-                    InternalResult {
-                        token: TokenStore::new_token(),
-                        language_id: up_req.language_id,
-                        status: Judge0Status::RUNTIME_OTHER,
-                        stdout: None,
-                        stderr: None,
-                        compile_output: None,
-                        message: Some("Skipped (stop_on_first_failure)".to_string()),
-                        time: None,
-                        wall_time: None,
-                        memory: None,
-                        exit_code: None,
-                        exit_signal: None,
-                        created_at: skipped_at.clone(),
-                        finished_at: skipped_at.clone(),
+
+            if let Some(dec) = native_by_idx.remove(&idx) {
+                let mut one = vec![None];
+                engine
+                    .execute_native_batch(&[(0, dec)], &mut one, false)
+                    .await;
+                if let Some(r) = one[0].take() {
+                    if r.status != Judge0Status::ACCEPTED {
+                        failed = true;
                     }
-                    .to_wire_value(b64, fields_opt),
-                );
-            }
-        } else {
-            match proxy_batch_submit(&engine, b64, &headers, &upstream_items).await {
-                Ok(pairs) => {
-                    for (orig_idx, val) in pairs {
-                        wire_slots[orig_idx] = Some(val);
+                    if engine.cfg.enable_callbacks {
+                        if let Some(url) = native_callbacks.remove(&idx) {
+                            spawn_callback_delivery(
+                                engine.http.clone(),
+                                url,
+                                r.to_wire_value(true, fields_opt),
+                                engine.cfg.allow_private_callbacks,
+                            );
+                        }
                     }
+                    *wire_slot = Some(r.to_wire_value(b64, fields_opt));
                 }
-                Err((status, val)) => return (status, Json(val)).into_response(),
-            }
-        }
-        for (i, s) in slots.into_iter().enumerate() {
-            if let Some(r) = s {
-                if engine.cfg.enable_callbacks
-                    && r.message.as_deref() != Some("Skipped (stop_on_first_failure)")
-                {
-                    if let Some(url) = native_callbacks.remove(&i) {
-                        spawn_callback_delivery(
-                            engine.http.clone(),
-                            url,
-                            r.to_wire_value(true, fields_opt),
-                            engine.cfg.allow_private_callbacks,
-                        );
+            } else if let Some(up_req) = upstream_by_idx.remove(&idx) {
+                match proxy_single_wait_val(&engine, b64, fields_opt, &headers, &up_req).await {
+                    Ok(val) => {
+                        let st_id = val
+                            .get("status")
+                            .and_then(|s| s.get("id"))
+                            .and_then(|i| i.as_u64())
+                            .unwrap_or(0);
+                        if st_id != 3 {
+                            failed = true;
+                        }
+                        *wire_slot = Some(val);
                     }
+                    Err((status, val)) => return (status, Json(val)).into_response(),
                 }
-                wire_slots[i] = Some(r.to_wire_value(b64, fields_opt));
             }
         }
     } else {
@@ -1013,18 +1036,86 @@ async fn delete_single(
 async fn sanitize_proxy_request(
     engine: &Engine,
     req_body: &SubmissionRequest,
-) -> Result<SubmissionRequest, String> {
+) -> Result<(SubmissionRequest, Option<String>), String> {
     let mut sanitized = req_body.clone();
-    if !engine.cfg.enable_callbacks {
-        sanitized.callback_url = None;
+    let local_cb = if !engine.cfg.enable_callbacks {
+        None
     } else if let Some(u) = sanitized.callback_url.as_deref().map(str::trim) {
         if u.is_empty() {
-            sanitized.callback_url = None;
+            None
         } else {
             let _ = crate::callbacks::validate_callback_url(u, engine.cfg.allow_private_callbacks)?;
+            Some(u.to_string())
         }
+    } else {
+        None
+    };
+    // Always strip callback_url before forwarding upstream so Judge0 cannot bypass
+    // FastJudge0's SSRF DNS-pinning and redirect policy.
+    sanitized.callback_url = None;
+    Ok((sanitized, local_cb))
+}
+
+async fn proxy_single_wait_val(
+    engine: &Engine,
+    b64: bool,
+    fields: Option<&str>,
+    headers: &HeaderMap,
+    req_body: &SubmissionRequest,
+) -> Result<serde_json::Value, (StatusCode, serde_json::Value)> {
+    let (sanitized, local_cb) = sanitize_proxy_request(engine, req_body)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::json!({"error": e}),
+            )
+        })?;
+    let Some(upstream) = &engine.cfg.upstream_judge0_url else {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            serde_json::json!({
+                "error": format!("language_id {} is not native and UPSTREAM_JUDGE0_URL is not configured", sanitized.language_id)
+            }),
+        ));
+    };
+    engine
+        .metrics
+        .upstream_proxied
+        .fetch_add(1, Ordering::Relaxed);
+    let mut url = format!("{}/submissions/?base64_encoded={}&wait=true", upstream, b64);
+    if let Some(f) = fields {
+        url.push_str(&format!("&fields={}", f));
     }
-    Ok(sanitized)
+    let mut req = engine.http.post(url).json(&sanitized);
+    if let Some(v) = headers.get(&engine.cfg.authn_header) {
+        req = req.header(&engine.cfg.authn_header, v);
+    }
+    let resp = req.send().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            serde_json::json!({"error": e.to_string()}),
+        )
+    })?;
+    let st = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let val = resp.json::<serde_json::Value>().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            serde_json::json!({"error": e.to_string()}),
+        )
+    })?;
+    if !st.is_success() {
+        return Err((st, val));
+    }
+    if let Some(cb_url) = local_cb {
+        spawn_callback_delivery(
+            engine.http.clone(),
+            cb_url,
+            val.clone(),
+            engine.cfg.allow_private_callbacks,
+        );
+    }
+    Ok(val)
 }
 
 async fn proxy_single_submit(
@@ -1034,7 +1125,7 @@ async fn proxy_single_submit(
     headers: HeaderMap,
     req_body: &SubmissionRequest,
 ) -> Response {
-    let sanitized = match sanitize_proxy_request(engine, req_body).await {
+    let (sanitized, local_cb) = match sanitize_proxy_request(engine, req_body).await {
         Ok(s) => s,
         Err(e) => {
             return (
@@ -1070,7 +1161,19 @@ async fn proxy_single_submit(
             let st =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             match resp.json::<serde_json::Value>().await {
-                Ok(val) => (st, Json(val)).into_response(),
+                Ok(val) => {
+                    if wait && st.is_success() {
+                        if let Some(cb_url) = local_cb {
+                            spawn_callback_delivery(
+                                engine.http.clone(),
+                                cb_url,
+                                val.clone(),
+                                engine.cfg.allow_private_callbacks,
+                            );
+                        }
+                    }
+                    (st, Json(val)).into_response()
+                }
                 Err(e) => (
                     StatusCode::BAD_GATEWAY,
                     Json(serde_json::json!({"error": e.to_string()})),
@@ -1094,7 +1197,7 @@ async fn proxy_batch_submit(
 ) -> Result<Vec<(usize, serde_json::Value)>, (StatusCode, serde_json::Value)> {
     let mut sanitized_reqs = Vec::with_capacity(items.len());
     for (idx, r) in items {
-        let s = sanitize_proxy_request(engine, r).await.map_err(|e| {
+        let (s, _) = sanitize_proxy_request(engine, r).await.map_err(|e| {
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 serde_json::json!({"error": format!("item {}: {}", idx, e)}),
@@ -1425,10 +1528,15 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(init["result"]["serverInfo"]["name"], "fastjudge0");
 
-        // Built-in playground UI + strict CSP & framing headers
+        // Built-in playground UI + strict CSP ('self' script-src) & framing headers
         let ui = client.get(format!("{}/ui", base)).send().await.unwrap();
         assert_eq!(ui.status(), 200);
-        assert!(ui.headers().contains_key("content-security-policy"));
+        let csp = ui
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(csp.contains("script-src 'self'") && !csp.contains("unsafe-inline' ; script"));
         assert_eq!(
             ui.headers()
                 .get("x-frame-options")
@@ -1436,6 +1544,13 @@ mod tests {
             Some("DENY")
         );
         assert!(ui.text().await.unwrap().contains("FastJudge0"));
+        let ui_js = client
+            .get(format!("{}/ui/app.js", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ui_js.status(), 200);
+        assert!(ui_js.text().await.unwrap().contains("SAMPLES"));
 
         // SSE streaming auth & non-native language guard
         let unauth_stream = client

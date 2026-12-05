@@ -165,7 +165,13 @@ pub fn spawn_callback_delivery(
                     );
                 }
                 Err(e) => {
-                    warn!("callback {} attempt {} error: {}", redacted, attempt + 1, e);
+                    let clean_err = e.without_url();
+                    warn!(
+                        "callback {} attempt {} error: {}",
+                        redacted,
+                        attempt + 1,
+                        clean_err
+                    );
                 }
             }
             tokio::time::sleep(Duration::from_millis(*backoff_ms)).await;

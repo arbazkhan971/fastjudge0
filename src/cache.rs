@@ -249,6 +249,7 @@ pub struct TokenStore {
     ttl: Duration,
     max_entries: usize,
     items: DashMap<String, (i64, InternalResult)>,
+    tombstones: DashMap<String, i64>,
     db: Option<Arc<StdMutex<Connection>>>,
 }
 
@@ -291,6 +292,7 @@ impl TokenStore {
             ttl: Duration::from_secs(ttl_secs.max(30)),
             max_entries: max_entries.max(64),
             items: DashMap::new(),
+            tombstones: DashMap::new(),
             db,
         }
     }
@@ -308,15 +310,28 @@ impl TokenStore {
             }
             keep
         });
+        self.tombstones.retain(|_, exp| *exp >= now);
         removed
+    }
+
+    fn is_tombstoned(&self, token: &str, now: i64) -> bool {
+        if let Some(exp) = self.tombstones.get(token) {
+            if *exp >= now {
+                return true;
+            }
+            drop(exp);
+            self.tombstones.remove(token);
+        }
+        false
     }
 
     fn ensure_mem_capacity(&self, now: i64) {
         if self.items.len() >= self.max_entries {
             self.sweep_mem_expired(now);
             if self.items.len() >= self.max_entries {
-                if let Some(first_key) = self.items.iter().next().map(|e| e.key().clone()) {
-                    self.items.remove(&first_key);
+                let first_key = { self.items.iter().next().map(|e| e.key().clone()) };
+                if let Some(k) = first_key {
+                    self.items.remove(&k);
                 }
             }
         }
@@ -324,6 +339,9 @@ impl TokenStore {
 
     pub async fn put(&self, result: InternalResult) {
         let now = unix_now_secs();
+        if self.is_tombstoned(&result.token, now) {
+            return;
+        }
         let exp = now + self.ttl.as_secs() as i64;
         self.ensure_mem_capacity(now);
 
@@ -344,11 +362,16 @@ impl TokenStore {
             })
             .await;
         }
-        self.items.insert(result.token.clone(), (exp, result));
+        if !self.is_tombstoned(&result.token, unix_now_secs()) {
+            self.items.insert(result.token.clone(), (exp, result));
+        }
     }
 
     pub async fn get(&self, token: &str) -> Option<InternalResult> {
         let now = unix_now_secs();
+        if self.is_tombstoned(token, now) {
+            return None;
+        }
         if let Some(entry) = self.items.get(token) {
             if entry.0 < now {
                 drop(entry);
@@ -382,7 +405,11 @@ impl TokenStore {
             })
             .await
             {
-                self.ensure_mem_capacity(now);
+                let now_after = unix_now_secs();
+                if exp < now_after || self.is_tombstoned(token, now_after) {
+                    return None;
+                }
+                self.ensure_mem_capacity(now_after);
                 self.items.insert(token.to_string(), (exp, res.clone()));
                 return Some(res);
             }
@@ -391,6 +418,11 @@ impl TokenStore {
     }
 
     pub async fn delete(&self, token: &str) -> Result<bool, String> {
+        let now = unix_now_secs();
+        let tomb_exp = now + self.ttl.as_secs() as i64;
+        self.tombstones.insert(token.to_string(), tomb_exp);
+        let mem_deleted = self.items.remove(token).is_some();
+
         let db_deleted = if let Some(db) = &self.db {
             let db_c = Arc::clone(db);
             let tok_c = token.to_string();
@@ -408,7 +440,6 @@ impl TokenStore {
         } else {
             false
         };
-        let mem_deleted = self.items.remove(token).is_some();
         Ok(mem_deleted || db_deleted)
     }
 
@@ -582,6 +613,36 @@ mod tests {
         assert_eq!(loaded.stdout.as_deref(), Some(&b"persisted\n"[..]));
         assert!(reopened.delete(&tok).await.unwrap());
         assert!(reopened.get(&tok).await.is_none());
+
+        // Attempting to re-put a deleted tombstone token must not resurrect it
+        reopened
+            .put(InternalResult {
+                token: tok.clone(),
+                language_id: 71,
+                status: Judge0Status::ACCEPTED,
+                stdout: Some(b"zombie\n".to_vec()),
+                stderr: None,
+                compile_output: None,
+                message: None,
+                time: Some("0.001".to_string()),
+                wall_time: Some("0.001".to_string()),
+                memory: Some(128),
+                exit_code: Some(0),
+                exit_signal: None,
+                created_at: "2026-12-05T00:00:00.000Z".to_string(),
+                finished_at: "2026-12-05T00:00:00.001Z".to_string(),
+            })
+            .await;
+        assert!(reopened.get(&tok).await.is_none());
+
+        // Capacity eviction (> max_entries=64) must never deadlock DashMap shards
+        let mem_only = TokenStore::new(60, 64, None);
+        for i in 0..80 {
+            let mut r = loaded.clone();
+            r.token = format!("fj0-cap-{}", i);
+            mem_only.put(r).await;
+        }
+        assert!(mem_only.items.len() <= 64);
 
         let _ = std::fs::remove_file(&db_file);
         let _ = std::fs::remove_file(format!("{}-wal", db_str));

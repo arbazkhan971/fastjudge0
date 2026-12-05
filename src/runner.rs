@@ -392,15 +392,19 @@ impl Engine {
         }
 
         // Snapshot pre-existing input filenames so static top-level attachments (e.g. helper.h)
-        // are not republished into CompileCache alongside newly generated binaries.
+        // are not republished into CompileCache, while preserving compiler-owned outputs.
+        let is_compiler_output = |kind: NativeKind, name: &str| -> bool {
+            matches!(name, "a.out" | "main" | "script.js")
+                || (kind == NativeKind::Java && name.ends_with(".class"))
+        };
         let mut staged_inputs: Vec<String> = Vec::new();
-        if !spec.source_file.is_empty() {
+        if !spec.source_file.is_empty() && !is_compiler_output(spec.kind, spec.source_file) {
             staged_inputs.push(spec.source_file.to_string());
         }
         if let Ok(rd) = fs::read_dir(box_dir) {
             for ent in rd.flatten() {
                 let n = ent.file_name().to_string_lossy().into_owned();
-                if n != "a.out" && n != "main" && !staged_inputs.contains(&n) {
+                if !is_compiler_output(spec.kind, &n) && !staged_inputs.contains(&n) {
                     staged_inputs.push(n);
                 }
             }
@@ -1090,7 +1094,7 @@ impl Engine {
                 let mut v = vec![
                     tc.bash.to_string(),
                     "-c".to_string(),
-                    "chmod 0755 ./run 2>/dev/null || true; LC_ALL=C IFS= read -r -n 4 hdr < ./run 2>/dev/null || true; case \"$hdr\" in $'\\x7fELF'*|'#'\"!\"*) exec ./run \"$@\";; *) exec \"$0\" ./run \"$@\";; esac".to_string(),
+                    "if [ ! -x ./run ]; then chmod 0755 ./run 2>/dev/null || true; fi; LC_ALL=C IFS= read -r -n 4 hdr < ./run 2>/dev/null || true; case \"$hdr\" in $'\\x7fELF'*|'#'\"!\"*) exec ./run \"$@\";; *) exec \"$0\" ./run \"$@\";; esac".to_string(),
                     tc.bash.to_string(),
                 ];
                 v.extend(cmd_args);
