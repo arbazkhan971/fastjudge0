@@ -401,7 +401,7 @@ pub async fn run_isolate(
         cmd.arg(arg);
     }
 
-    let output = cmd.output().await;
+    let run_status = cmd.status().await;
     let max_out = opts.max_output_bytes;
     let redirect = opts.redirect_stderr_to_stdout;
     let meta_p = meta_path.clone();
@@ -424,14 +424,14 @@ pub async fn run_isolate(
     .await
     .map_err(|e| format!("join stdio reader: {}", e))?;
 
-    let output = output.map_err(|e| format!("failed to spawn isolate --run: {}", e))?;
+    let status = run_status.map_err(|e| format!("failed to spawn isolate --run: {}", e))?;
     let (meta_content, stdout_bytes, stderr_bytes) = read_res;
 
-    if meta_content.is_empty() && !output.status.success() {
+    if meta_content.is_empty() && !status.success() {
         return Err(format!(
             "isolate produced no metadata (exit={:?}): {}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr)
+            status.code(),
+            String::from_utf8_lossy(&stderr_bytes)
         ));
     }
 
