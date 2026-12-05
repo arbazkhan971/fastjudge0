@@ -9,7 +9,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence
+
+__version__ = "0.6.0"
+__all__ = [
+    "NATIVE_LANGUAGES",
+    "TestCase",
+    "FastJudge0Error",
+    "FastJudge0Client",
+    "__version__",
+]
 
 
 NATIVE_LANGUAGES: Dict[str, int] = {
@@ -85,7 +94,9 @@ class FastJudge0Client:
                     return json.loads(raw)
                 return raw
         except urllib.error.HTTPError as exc:
-            raise FastJudge0Error(exc.code, exc.read().decode("utf-8", "replace")) from exc
+            err_body = exc.read().decode("utf-8", "replace")
+            exc.close()
+            raise FastJudge0Error(exc.code, err_body) from exc
 
     def health(self) -> Dict[str, Any]:
         return self._request("GET", "/healthz")
@@ -100,8 +111,8 @@ class FastJudge0Client:
 
     def execute(
         self,
-        source_code: str,
-        language_id: int,
+        source_code: str = "",
+        language_id: int = 71,
         stdin: str = "",
         expected_output: Optional[str] = None,
         cpu_time_limit: float = 5.0,
@@ -110,6 +121,11 @@ class FastJudge0Client:
         redirect_stderr_to_stdout: bool = False,
         base64_encoded: bool = False,
         wait: bool = True,
+        additional_files: Optional[str] = None,
+        files: Optional[Sequence[Dict[str, str]]] = None,
+        callback_url: Optional[str] = None,
+        compiler_options: Optional[str] = None,
+        command_line_arguments: Optional[str] = None,
     ) -> Dict[str, Any]:
         body: Dict[str, Any] = {
             "language_id": language_id,
@@ -122,6 +138,16 @@ class FastJudge0Client:
         }
         if expected_output is not None:
             body["expected_output"] = _b64(expected_output) if base64_encoded else expected_output
+        if additional_files is not None:
+            body["additional_files"] = additional_files
+        if files is not None:
+            body["files"] = [dict(f) for f in files]
+        if callback_url is not None:
+            body["callback_url"] = callback_url
+        if compiler_options is not None:
+            body["compiler_options"] = compiler_options
+        if command_line_arguments is not None:
+            body["command_line_arguments"] = command_line_arguments
         qs = urllib.parse.urlencode(
             {
                 "base64_encoded": str(base64_encoded).lower(),
@@ -129,6 +155,100 @@ class FastJudge0Client:
             }
         )
         return self._request("POST", f"/submissions?{qs}", payload=body)
+
+    def get_submission(self, token: str, base64_encoded: bool = False) -> Dict[str, Any]:
+        qs = urllib.parse.urlencode({"base64_encoded": str(base64_encoded).lower()})
+        safe_token = urllib.parse.quote(token, safe="")
+        return self._request("GET", f"/submissions/{safe_token}?{qs}")
+
+    def delete_submission(
+        self,
+        token: str,
+        authz_token: Optional[str] = None,
+        authz_header: str = "X-Auth-User",
+    ) -> Dict[str, Any]:
+        safe_token = urllib.parse.quote(token, safe="")
+        extra: Optional[Dict[str, str]] = (
+            {authz_header: authz_token} if authz_token is not None else None
+        )
+        return self._request("DELETE", f"/submissions/{safe_token}", extra_headers=extra)
+
+    def stream(
+        self,
+        source_code: str = "",
+        language_id: int = 71,
+        stdin: str = "",
+        expected_output: Optional[str] = None,
+        cpu_time_limit: float = 5.0,
+        wall_time_limit: float = 10.0,
+        memory_limit: int = 128_000,
+        redirect_stderr_to_stdout: bool = False,
+        additional_files: Optional[str] = None,
+        files: Optional[Sequence[Dict[str, str]]] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """Execute a submission over SSE (`POST /submissions/stream`) and yield status/result events."""
+        body: Dict[str, Any] = {
+            "language_id": language_id,
+            "source_code": source_code,
+            "stdin": stdin,
+            "cpu_time_limit": cpu_time_limit,
+            "wall_time_limit": wall_time_limit,
+            "memory_limit": memory_limit,
+            "redirect_stderr_to_stdout": redirect_stderr_to_stdout,
+        }
+        if expected_output is not None:
+            body["expected_output"] = expected_output
+        if additional_files is not None:
+            body["additional_files"] = additional_files
+        if files is not None:
+            body["files"] = [dict(f) for f in files]
+
+        headers: Dict[str, str] = {
+            "Accept": "text/event-stream",
+            "Content-Type": "application/json",
+        }
+        if self.token:
+            headers[self.authn_header] = self.token
+        req = urllib.request.Request(
+            f"{self.base_url}/submissions/stream?base64_encoded=false",
+            data=json.dumps(body).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                event_name = "message"
+                data_lines: List[str] = []
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+                    if not line:
+                        if data_lines:
+                            raw_data = "\n".join(data_lines)
+                            try:
+                                parsed: Any = json.loads(raw_data)
+                            except json.JSONDecodeError:
+                                parsed = raw_data
+                            yield {"event": event_name, "data": parsed}
+                            event_name = "message"
+                            data_lines = []
+                        continue
+                    if line.startswith(":"):
+                        continue
+                    if line.startswith("event:"):
+                        event_name = line[6:].strip()
+                    elif line.startswith("data:"):
+                        data_lines.append(line[5:].lstrip())
+                if data_lines:
+                    raw_data = "\n".join(data_lines)
+                    try:
+                        parsed = json.loads(raw_data)
+                    except json.JSONDecodeError:
+                        parsed = raw_data
+                    yield {"event": event_name, "data": parsed}
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", "replace")
+            exc.close()
+            raise FastJudge0Error(exc.code, err_body) from exc
 
     def execute_batch(
         self,

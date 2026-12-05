@@ -23,6 +23,7 @@ jobs:
         run: |
           mkdir -p _site/assets _site/benchmarks _site/.well-known
           cp docs/index.html _site/index.html
+          cp docs/social_preview.png _site/social_preview.png
           cp assets/benchmark_chart.svg _site/assets/benchmark_chart.svg
           cp benchmarks/results_c6a_4xlarge.json _site/benchmarks/results_c6a_4xlarge.json
           cp llms.txt llms-full.txt openapi.yaml server.json _site/

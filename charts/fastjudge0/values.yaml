@@ -1,0 +1,91 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/arbazkhan971/fastjudge0
+  tag: "0.6.0-modern"
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+strategy:
+  type: Recreate
+
+service:
+  type: ClusterIP
+  port: 2358
+  targetPort: 2358
+  annotations: {}
+
+securityContext:
+  privileged: true
+
+shmSizeLimit: "2Gi"
+
+config:
+  workers: 8
+  boxIdStart: 900
+  cacheDir: "/dev/shm/fastjudge0-cache"
+  cacheMaxEntries: 2048
+  batchHarnessEnabled: false
+  tokenTtlSecs: 900
+  maxQueueSize: 2000
+  maxBatchSize: 100
+  isolateCgroupMode: "auto"
+  enableCallbacks: false
+  allowPrivateCallbacks: false
+  upstreamJudge0Url: ""
+
+persistence:
+  enabled: true
+  size: "2Gi"
+  storageClassName: ""
+  accessModes:
+    - ReadWriteOnce
+  mountPath: "/var/lib/fastjudge0"
+  dbFile: "tokens.db"
+
+auth:
+  existingSecret: ""
+  authnToken: ""
+  authzToken: ""
+
+resources:
+  requests:
+    cpu: "1"
+    memory: "2Gi"
+  limits:
+    cpu: "8"
+    memory: "8Gi"
+
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 15
+  timeoutSeconds: 3
+
+readinessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  timeoutSeconds: 3
+
+serviceMonitor:
+  enabled: false
+  interval: 15s
+  scrapeTimeout: 10s
+  labels: {}
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 75
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

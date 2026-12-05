@@ -36,6 +36,13 @@ export interface SubmissionRequest {
   additional_files?: string;
   files?: InlineFile[];
   callback_url?: string;
+  compiler_options?: string;
+  command_line_arguments?: string;
+}
+
+export interface StreamEvent {
+  event: string;
+  data: unknown;
 }
 
 export interface SubmissionResult {
@@ -134,6 +141,79 @@ export class FastJudge0Client {
         ...(stopOnFirstFailure ? { stop_on_first_failure: true } : {}),
       }),
     });
+  }
+
+  getSubmission(token: string, base64Encoded = false): Promise<SubmissionResult> {
+    return this.request(
+      `/submissions/${encodeURIComponent(token)}?base64_encoded=${base64Encoded}`,
+    );
+  }
+
+  deleteSubmission(
+    token: string,
+    authzToken?: string,
+    authzHeader = "X-Auth-User",
+  ): Promise<SubmissionResult> {
+    return this.request(`/submissions/${encodeURIComponent(token)}`, {
+      method: "DELETE",
+      headers: authzToken ? { [authzHeader]: authzToken } : undefined,
+    });
+  }
+
+  async *stream(req: SubmissionRequest): AsyncGenerator<StreamEvent> {
+    const res = await fetch(`${this.baseUrl}/submissions/stream?base64_encoded=false`, {
+      method: "POST",
+      headers: this.headers({
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      }),
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`FastJudge0 HTTP ${res.status}: ${errText}`);
+    }
+    if (!res.body) {
+      throw new Error("FastJudge0 stream response missing body");
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const parseBlock = (block: string): StreamEvent | null => {
+      let event = "message";
+      const dataLines: string[] = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (!rawLine || rawLine.startsWith(":")) continue;
+        if (rawLine.startsWith("event:")) {
+          event = rawLine.slice(6).trim();
+        } else if (rawLine.startsWith("data:")) {
+          dataLines.push(rawLine.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return null;
+      const rawData = dataLines.join("\n");
+      try {
+        return { event, data: JSON.parse(rawData) };
+      } catch {
+        return { event, data: rawData };
+      }
+    };
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() ?? "";
+      for (const part of parts) {
+        const parsed = parseBlock(part);
+        if (parsed) yield parsed;
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const parsed = parseBlock(buffer);
+      if (parsed) yield parsed;
+    }
   }
 
   async gradeTestCases(

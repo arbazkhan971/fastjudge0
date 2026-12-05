@@ -7,6 +7,8 @@ services:
     restart: always
     ports:
       - "2358:2358"
+    volumes:
+      - fastjudge0_data:/var/lib/fastjudge0
     environment:
       BIND_ADDR: "0.0.0.0"
       PORT: "2358"
@@ -16,12 +18,22 @@ services:
       CACHE_MAX_ENTRIES: "2048"
       BATCH_HARNESS_ENABLED: "false"
       TOKEN_TTL_SECS: "900"
+      TOKEN_DB_PATH: "/var/lib/fastjudge0/tokens.db"
       MAX_QUEUE_SIZE: "2000"
       MAX_BATCH_SIZE: "100"
       ISOLATE_CGROUP_MODE: "auto"
+      ENABLE_CALLBACKS: "${ENABLE_CALLBACKS:-false}"
       # Optional: set AUTHN_TOKEN to require X-Auth-Token / ?authn_token=
       AUTHN_TOKEN: "${AUTHN_TOKEN:-}"
       # Optional: set AUTHZ_TOKEN to authorize DELETE /submissions/:token
       AUTHZ_TOKEN: "${AUTHZ_TOKEN:-}"
       # Optional: proxy rare languages (Kotlin, Ruby, C#, Swift, etc.) to an upstream Judge0 server
       UPSTREAM_JUDGE0_URL: "${UPSTREAM_JUDGE0_URL:-}"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:2358/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  fastjudge0_data:

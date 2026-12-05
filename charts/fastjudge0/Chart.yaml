@@ -1,0 +1,23 @@
+apiVersion: v2
+name: fastjudge0
+description: Hardened, high-throughput Judge0-compatible Rust code execution engine with Linux isolate sandboxing, multi-file projects, SQLite WAL tokens, SSE streaming, and MCP 2025-03-26.
+type: application
+version: 0.6.0
+appVersion: "0.6.0"
+home: https://arbazkhan971.github.io/fastjudge0/
+sources:
+  - https://github.com/arbazkhan971/fastjudge0
+keywords:
+  - judge0
+  - fastjudge0
+  - code-execution
+  - sandbox
+  - isolate
+  - mcp
+  - rlvr
+maintainers:
+  - name: Arbaz Khan
+    url: https://github.com/arbazkhan971
+annotations:
+  org.opencontainers.image.source: https://github.com/arbazkhan971/fastjudge0
+  org.opencontainers.image.licenses: MIT

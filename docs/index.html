@@ -5,6 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>FastJudge0 — Hardened Rust Code Execution Engine (Judge0-Compatible + MCP)</title>
   <meta name="description" content="Drop-in Rust Judge0-compatible code execution engine with strict per-case isolate sandboxing by default, host-side FD stdio capture, compile-once /dev/shm cache, Ubuntu 24.04 + isolate 2.x (:modern) profile, Prometheus metrics, and MCP 2025-03-26." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="FastJudge0 v0.6.0 — Hardened Rust Code Execution Engine" />
+  <meta property="og:description" content="Drop-in Judge0 engine in Rust + Linux isolate. Multi-file ZIP/files[]/ID 89, SQLite WAL tokens, SSRF-safe webhooks, SSE streaming, strict-CSP /ui, multi-arch amd64/arm64, Helm OCI &amp; Official MCP Registry." />
+  <meta property="og:url" content="https://arbazkhan971.github.io/fastjudge0/" />
+  <meta property="og:image" content="https://arbazkhan971.github.io/fastjudge0/social_preview.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="FastJudge0 v0.6.0 — Hardened Rust Code Execution Engine" />
+  <meta name="twitter:description" content="Drop-in Judge0 engine in Rust + Linux isolate with multi-file execution, SQLite WAL persistence, SSE streaming, Helm chart &amp; MCP 2025-03-26." />
+  <meta name="twitter:image" content="https://arbazkhan971.github.io/fastjudge0/social_preview.png" />
   <link rel="alternate" type="text/plain" title="llms.txt" href="./llms.txt" />
   <style>
     :root {
@@ -106,10 +117,13 @@ docker run -d --name fastjudge0 --privileged --shm-size=2g -p 2358:2358 \
   -e WORKERS=16 -e AUTHN_TOKEN=change-me \
   ghcr.io/arbazkhan971/fastjudge0:latest
 
-# Modern Ubuntu 24.04 + ioi/isolate 2.x + Python 3.12 / Java 21 / GCC 13 profile
+# Modern Ubuntu 24.04 + ioi/isolate 2.x + Python 3.12 / Java 21 / GCC 13 profile (amd64 &amp; arm64)
 docker run -d --name fastjudge0 --privileged --shm-size=2g -p 2358:2358 \
   -e WORKERS=16 -e AUTHN_TOKEN=change-me \
-  ghcr.io/arbazkhan971/fastjudge0:modern</code></pre>
+  ghcr.io/arbazkhan971/fastjudge0:modern
+
+# Kubernetes (Official Helm Chart via GHCR OCI)
+helm install fastjudge0 oci://ghcr.io/arbazkhan971/charts/fastjudge0 --version 0.6.0</code></pre>
 
     <div class="grid-2">
       <div class="card">

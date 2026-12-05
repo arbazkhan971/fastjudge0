@@ -1,0 +1,10 @@
+FastJudge0 {{ .Chart.AppVersion }} has been deployed!
+
+Check health and test execution:
+  kubectl port-forward svc/{{ include "fastjudge0.fullname" . }} 2358:{{ .Values.service.port }}
+  curl -s http://127.0.0.1:2358/healthz
+  open http://127.0.0.1:2358/ui
+
+{{- if and .Values.persistence.enabled .Values.autoscaling.enabled }}
+WARNING: Both persistence (ReadWriteOnce PVC) and autoscaling are enabled. Set persistence.enabled=false or use ReadWriteMany storage if scaling > 1 replica.
+{{- end }}

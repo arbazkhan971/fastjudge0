@@ -91,6 +91,16 @@ docker run -d --name fastjudge0 \
   ghcr.io/arbazkhan971/fastjudge0:modern
 ```
 
+### Kubernetes (Helm v3 OCI Chart)
+
+```bash
+helm install fastjudge0 oci://ghcr.io/arbazkhan971/charts/fastjudge0 --version 0.6.0
+```
+
+Production Docker Compose templates (including SQLite WAL volume persistence & Prometheus scraping) live in [deploy/](deploy/):
+- [deploy/docker-compose.modern.yml](deploy/docker-compose.modern.yml) (`ghcr.io/arbazkhan971/fastjudge0:0.6.0-modern` + persistent volume)
+- [deploy/docker-compose.hybrid.yml](deploy/docker-compose.hybrid.yml) (`fastjudge0` + Prometheus scraping `/metrics/prometheus`)
+
 Verify health & run Python:
 
 ```bash
@@ -112,8 +122,9 @@ curl -s -X POST "http://127.0.0.1:2358/submissions/?base64_encoded=false" \
 - **Portal & Live Agent Docs:** [https://arbazkhan971.github.io/fastjudge0/](https://arbazkhan971.github.io/fastjudge0/)
 - **Streamable HTTP MCP (`2025-03-26`):** `POST /mcp` (`execute_code`, `execute_test_suite`, localhost `Origin` guard)
 - **Zero-Dep SDKs:**
-  - Python ([sdks/python/fastjudge0.py](sdks/python/fastjudge0.py)): automatic terminal polling + exact-count verification
-  - Node 18+ ESM & TypeScript ([sdks/typescript/fastjudge0.mjs](sdks/typescript/fastjudge0.mjs), [fastjudge0.ts](sdks/typescript/fastjudge0.ts))
+  - Python ([sdks/python/fastjudge0.py](sdks/python/fastjudge0.py)): `pip install "https://github.com/arbazkhan971/fastjudge0/releases/download/v0.6.0/fastjudge0-0.6.0-py3-none-any.whl"` (multi-file `files[]`/`additional_files`, SSE `stream()`, `get_submission`, `delete_submission`, `grade_test_cases`)
+  - Node 18+ ESM & TypeScript ([sdks/typescript/fastjudge0.mjs](sdks/typescript/fastjudge0.mjs), [fastjudge0.d.ts](sdks/typescript/fastjudge0.d.ts)): `npm install @arbazkhan971/fastjudge0 --registry=https://npm.pkg.github.com` or GitHub Release `.tgz`
+  - Official Helm v3 Chart ([charts/fastjudge0/](charts/fastjudge0/)): `helm install fastjudge0 oci://ghcr.io/arbazkhan971/charts/fastjudge0 --version 0.6.0`
   - OpenAI & Anthropic tool schemas: [examples/agent_tool_schemas.json](examples/agent_tool_schemas.json)
 - **Discovery Manifests:** [llms.txt](llms.txt), [llms-full.txt](llms-full.txt), [openapi.yaml](openapi.yaml), [.well-known/agent-card.json](.well-known/agent-card.json), [.well-known/ai-plugin.json](.well-known/ai-plugin.json), [server.json](server.json), and [skills/fastjudge0/SKILL.md](skills/fastjudge0/SKILL.md).
 

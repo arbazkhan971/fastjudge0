@@ -1,0 +1,116 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fastjudge0.fullname" . }}
+  labels:
+    {{- include "fastjudge0.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  strategy:
+    type: {{ .Values.strategy.type }}
+  selector:
+    matchLabels:
+      {{- include "fastjudge0.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fastjudge0.selectorLabels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: fastjudge0
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            privileged: {{ .Values.securityContext.privileged }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.targetPort }}
+              protocol: TCP
+          env:
+            - name: BIND_ADDR
+              value: "0.0.0.0"
+            - name: PORT
+              value: {{ .Values.service.targetPort | quote }}
+            - name: WORKERS
+              value: {{ .Values.config.workers | quote }}
+            - name: BOX_ID_START
+              value: {{ .Values.config.boxIdStart | quote }}
+            - name: CACHE_DIR
+              value: {{ .Values.config.cacheDir | quote }}
+            - name: CACHE_MAX_ENTRIES
+              value: {{ .Values.config.cacheMaxEntries | quote }}
+            - name: BATCH_HARNESS_ENABLED
+              value: {{ .Values.config.batchHarnessEnabled | quote }}
+            - name: TOKEN_TTL_SECS
+              value: {{ .Values.config.tokenTtlSecs | quote }}
+            - name: MAX_QUEUE_SIZE
+              value: {{ .Values.config.maxQueueSize | quote }}
+            - name: MAX_BATCH_SIZE
+              value: {{ .Values.config.maxBatchSize | quote }}
+            - name: ISOLATE_CGROUP_MODE
+              value: {{ .Values.config.isolateCgroupMode | quote }}
+            - name: ENABLE_CALLBACKS
+              value: {{ .Values.config.enableCallbacks | quote }}
+            - name: ALLOW_PRIVATE_CALLBACKS
+              value: {{ .Values.config.allowPrivateCallbacks | quote }}
+            {{- if .Values.config.upstreamJudge0Url }}
+            - name: UPSTREAM_JUDGE0_URL
+              value: {{ .Values.config.upstreamJudge0Url | quote }}
+            {{- end }}
+            {{- if .Values.persistence.enabled }}
+            - name: TOKEN_DB_PATH
+              value: "{{ .Values.persistence.mountPath }}/{{ .Values.persistence.dbFile }}"
+            {{- end }}
+            {{- if or .Values.auth.existingSecret .Values.auth.authnToken }}
+            - name: AUTHN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fastjudge0.secretName" . }}
+                  key: authn-token
+                  optional: true
+            {{- end }}
+            {{- if or .Values.auth.existingSecret .Values.auth.authzToken }}
+            - name: AUTHZ_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fastjudge0.secretName" . }}
+                  key: authz-token
+                  optional: true
+            {{- end }}
+          volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+            {{- if .Values.persistence.enabled }}
+            - name: data
+              mountPath: {{ .Values.persistence.mountPath }}
+            {{- end }}
+          livenessProbe:
+            {{- toYaml .Values.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.shmSizeLimit | quote }}
+        {{- if .Values.persistence.enabled }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "fastjudge0.fullname" . }}-data
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -12,6 +12,17 @@
       "default": "./fastjudge0.mjs"
     }
   },
+  "files": [
+    "fastjudge0.mjs",
+    "fastjudge0.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "sideEffects": false,
+  "author": "Arbaz Khan",
   "keywords": [
     "judge0",
     "fastjudge0",
@@ -24,6 +35,9 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/arbazkhan971/fastjudge0.git"
+  },
+  "bugs": {
+    "url": "https://github.com/arbazkhan971/fastjudge0/issues"
   },
   "license": "MIT"
 }

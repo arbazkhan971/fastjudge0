@@ -1,0 +1,129 @@
+name: Publish Ecosystem Packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to attach assets to (e.g. v0.6.0)"
+        required: true
+        default: "v0.6.0"
+
+jobs:
+  python-sdk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test, build, and verify wheel
+        run: |
+          set -euo pipefail
+          PYTHONPATH=sdks/python python3 -m unittest discover -s sdks/python/tests -v
+          python3 -m pip install --upgrade pip build
+          python3 -m build sdks/python
+          python3 -m venv /tmp/py-verify
+          /tmp/py-verify/bin/pip install sdks/python/dist/*.whl
+          /tmp/py-verify/bin/python -c "import fastjudge0; assert fastjudge0.__version__ == '0.6.0' and len(fastjudge0.NATIVE_LANGUAGES) == 12"
+      - name: Upload Python wheel & sdist to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" sdks/python/dist/*.whl sdks/python/dist/*.tar.gz --clobber
+      - name: Publish to PyPI via Trusted Publishing (when enabled)
+        if: vars.ENABLE_PYPI_PUBLISH == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: sdks/python/dist/
+
+  ts-sdk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: "https://npm.pkg.github.com"
+      - name: Test, typecheck, and pack npm tarball
+        run: |
+          set -euo pipefail
+          node --test sdks/typescript/test.mjs
+          npx --yes -p typescript@5 tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --skipLibCheck sdks/typescript/fastjudge0.ts
+          (cd sdks/typescript && npm pack)
+      - name: Upload npm tarball to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" sdks/typescript/fastjudge0-*.tgz --clobber
+      - name: Publish scoped package to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/gh-npm-pkg && mkdir -p /tmp/gh-npm-pkg
+          cp sdks/typescript/fastjudge0.mjs sdks/typescript/fastjudge0.d.ts sdks/typescript/README.md sdks/typescript/LICENSE /tmp/gh-npm-pkg/
+          PKG_VER=$(node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("sdks/typescript/package.json","utf8")); p.name="@arbazkhan971/fastjudge0"; p.publishConfig={registry:"https://npm.pkg.github.com"}; fs.writeFileSync("/tmp/gh-npm-pkg/package.json", JSON.stringify(p,null,2)); console.log(p.version);')
+          if npm view "@arbazkhan971/fastjudge0@${PKG_VER}" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
+            echo "GitHub Packages already has @arbazkhan971/fastjudge0@${PKG_VER}; skipping"
+          else
+            (cd /tmp/gh-npm-pkg && npm publish --ignore-scripts)
+          fi
+      - name: Publish public npm package (if NPM_TOKEN is configured)
+        env:
+          NPM_TOKEN_VAL: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NPM_TOKEN_VAL" ]; then
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN_VAL" > /tmp/.npmrc-pub
+            (cd sdks/typescript && NPM_CONFIG_USERCONFIG=/tmp/.npmrc-pub npm publish --access public --ignore-scripts)
+            rm -f /tmp/.npmrc-pub
+          else
+            echo "NPM_TOKEN secret not set; skipping npmjs publish"
+          fi
+
+  helm-chart:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Lint and package Helm chart
+        env:
+          TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          helm lint charts/fastjudge0
+          helm template fastjudge0 charts/fastjudge0 >/dev/null
+          mkdir -p /tmp/helm-dist /tmp/helm-upload
+          helm package charts/fastjudge0 -d /tmp/helm-dist
+          cp /tmp/helm-dist/fastjudge0-*.tgz "/tmp/helm-upload/fastjudge0-helm-${VERSION}.tgz"
+      - name: Push Helm chart to GHCR OCI registry
+        env:
+          GHCR_PASS: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GHCR_PASS" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push /tmp/helm-dist/fastjudge0-*.tgz oci://ghcr.io/arbazkhan971/charts
+      - name: Upload Helm chart tarball to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          gh release upload "$TAG" "/tmp/helm-upload/fastjudge0-helm-${VERSION}.tgz" --clobber

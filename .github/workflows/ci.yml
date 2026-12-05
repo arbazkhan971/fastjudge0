@@ -18,10 +18,15 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo clippy --all-targets -- -D warnings
-      - name: Verify Node ESM SDK import & Python SDK syntax
+      - name: Verify Node ESM SDK, Python SDK & Helm Chart
         run: |
-          node --input-type=module -e "import { FastJudge0Client, NATIVE_LANGUAGES } from './sdks/typescript/fastjudge0.mjs'; if (Object.keys(NATIVE_LANGUAGES).length !== 12 || NATIVE_LANGUAGES.multi_file !== 89 || typeof FastJudge0Client !== 'function') process.exit(1); console.log('TS/ESM SDK OK')"
+          node --test sdks/typescript/test.mjs
+          PYTHONPATH=sdks/python python3 -m unittest discover -s sdks/python/tests -v
           python3 -m py_compile sdks/python/fastjudge0.py examples/mcp_server.py examples/rlvr_batch_eval.py benchmarks/ci_e2e_security_test.py
+      - uses: azure/setup-helm@v4
+      - run: |
+          helm lint charts/fastjudge0
+          helm template fastjudge0 charts/fastjudge0 >/dev/null
 
   docker-legacy:
     runs-on: ubuntu-latest

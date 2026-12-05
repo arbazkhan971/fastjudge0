@@ -81,6 +81,75 @@ export class FastJudge0Client {
     });
   }
 
+  getSubmission(token, base64Encoded = false) {
+    return this._request(
+      `/submissions/${encodeURIComponent(token)}?base64_encoded=${Boolean(base64Encoded)}`,
+    );
+  }
+
+  deleteSubmission(token, authzToken, authzHeader = "X-Auth-User") {
+    return this._request(`/submissions/${encodeURIComponent(token)}`, {
+      method: "DELETE",
+      headers: authzToken ? { [authzHeader]: authzToken } : undefined,
+    });
+  }
+
+  async *stream(req) {
+    const res = await fetch(`${this.baseUrl}/submissions/stream?base64_encoded=false`, {
+      method: "POST",
+      headers: this._headers({
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      }),
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`FastJudge0 HTTP ${res.status}: ${errText}`);
+    }
+    if (!res.body) {
+      throw new Error("FastJudge0 stream response missing body");
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const parseBlock = (block) => {
+      let event = "message";
+      const dataLines = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (!rawLine || rawLine.startsWith(":")) continue;
+        if (rawLine.startsWith("event:")) {
+          event = rawLine.slice(6).trim();
+        } else if (rawLine.startsWith("data:")) {
+          dataLines.push(rawLine.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return null;
+      const rawData = dataLines.join("\n");
+      try {
+        return { event, data: JSON.parse(rawData) };
+      } catch {
+        return { event, data: rawData };
+      }
+    };
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() ?? "";
+      for (const part of parts) {
+        const parsed = parseBlock(part);
+        if (parsed) yield parsed;
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const parsed = parseBlock(buffer);
+      if (parsed) yield parsed;
+    }
+  }
+
   async gradeTestCases(
     source_code,
     language_id,

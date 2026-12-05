@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="FastJudge0 v0.6.0 Social Preview">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090d14"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="orange" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#fb923c"/>
+    </linearGradient>
+    <linearGradient id="teal" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="emerald" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <circle cx="1140" cy="110" r="240" fill="#38bdf8" opacity="0.06"/>
+  <circle cx="180" cy="560" r="220" fill="#f97316" opacity="0.06"/>
+
+  <!-- Top pill -->
+  <rect x="64" y="48" width="232" height="36" rx="18" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.45"/>
+  <text x="180" y="72" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#38bdf8">RELEASE v0.6.0 · MIT</text>
+
+  <text x="64" y="148" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="68" font-weight="800" letter-spacing="-2" fill="#f8fafc">FastJudge0</text>
+  <text x="64" y="196" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="28" font-weight="500" fill="#94a3b8">Drop-in Judge0 engine in Rust + Linux isolate</text>
+
+  <!-- Feature pills -->
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#e2e8f0">
+    <rect x="64" y="226" width="190" height="38" rx="8" fill="#131c2e" stroke="#26334d"/>
+    <text x="159" y="250" text-anchor="middle">12 Langs + ID 89</text>
+
+    <rect x="268" y="226" width="220" height="38" rx="8" fill="#131c2e" stroke="#26334d"/>
+    <text x="378" y="250" text-anchor="middle">Multi-Arch amd64 / arm64</text>
+
+    <rect x="502" y="226" width="206" height="38" rx="8" fill="#131c2e" stroke="#26334d"/>
+    <text x="605" y="250" text-anchor="middle">SQLite WAL + SSE /ui</text>
+
+    <rect x="722" y="226" width="212" height="38" rx="8" fill="#131c2e" stroke="#26334d"/>
+    <text x="828" y="250" text-anchor="middle">SSRF-Safe + MCP 2025</text>
+
+    <rect x="948" y="226" width="268" height="38" rx="8" fill="#131c2e" stroke="#26334d"/>
+    <text x="1082" y="250" text-anchor="middle">Helm OCI + Py/TS SDKs</text>
+  </g>
+
+  <!-- Benchmark card -->
+  <rect x="64" y="294" width="1152" height="278" rx="16" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+  <text x="96" y="338" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="20" font-weight="700" fill="#f1f5f9">Recorded c6a.4xlarge Burst Throughput (vs Stock Judge0 1.13.1)</text>
+  <text x="1184" y="338" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#64748b">ghcr.io/arbazkhan971/fastjudge0:0.6.0-modern</text>
+
+  <!-- Row 1: Python -->
+  <text x="96" y="392" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="18" font-weight="600" fill="#cbd5e1">Python (0% cache)</text>
+  <rect x="310" y="372" width="600" height="26" rx="6" fill="url(#teal)"/>
+  <text x="926" y="391" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#38bdf8">117,713 /m (75.1x)</text>
+
+  <!-- Row 2: Mixed Surge -->
+  <text x="96" y="442" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="18" font-weight="600" fill="#cbd5e1">Mixed Exam Surge</text>
+  <rect x="310" y="422" width="430" height="26" rx="6" fill="url(#emerald)"/>
+  <text x="756" y="441" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#34d399">19,729 /m (p50 0.61s, 0 err)</text>
+
+  <!-- Row 3: C++ -->
+  <text x="96" y="492" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="18" font-weight="600" fill="#cbd5e1">C++ (0% cache)</text>
+  <rect x="310" y="472" width="335" height="26" rx="6" fill="url(#orange)"/>
+  <text x="661" y="491" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#fb923c">13,221 /m (17.5x)</text>
+
+  <!-- Row 4: Java -->
+  <text x="96" y="542" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="18" font-weight="600" fill="#cbd5e1">Java (40% mix)</text>
+  <rect x="310" y="522" width="300" height="26" rx="6" fill="url(#orange)"/>
+  <text x="626" y="541" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#fb923c">11,209 /m (28.9x vs 387/m)</text>
+
+  <text x="64" y="610" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" fill="#64748b">github.com/arbazkhan971/fastjudge0</text>
+  <text x="1216" y="610" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" fill="#64748b">arbazkhan971.github.io/fastjudge0</text>
+</svg>
