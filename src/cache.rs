@@ -249,6 +249,7 @@ pub struct TokenStore {
     ttl: Duration,
     max_entries: usize,
     items: DashMap<String, (i64, InternalResult)>,
+    pending: DashMap<String, (i64, InternalResult)>,
     op_mu: Arc<tokio::sync::Mutex<()>>,
     db: Option<Arc<StdMutex<Connection>>>,
 }
@@ -292,6 +293,7 @@ impl TokenStore {
             ttl: Duration::from_secs(ttl_secs.max(30)),
             max_entries: max_entries.max(64),
             items: DashMap::new(),
+            pending: DashMap::new(),
             op_mu: Arc::new(tokio::sync::Mutex::new(())),
             db,
         }
@@ -310,6 +312,7 @@ impl TokenStore {
             }
             keep
         });
+        self.pending.retain(|_, (exp, _)| *exp >= now);
         removed
     }
 
@@ -317,13 +320,7 @@ impl TokenStore {
         if self.items.len() >= self.max_entries {
             self.sweep_mem_expired(now);
             if self.items.len() >= self.max_entries {
-                let first_key = {
-                    self.items
-                        .iter()
-                        .find(|e| e.value().1.status != crate::types::Judge0Status::IN_QUEUE)
-                        .or_else(|| self.items.iter().next())
-                        .map(|e| e.key().clone())
-                };
+                let first_key = { self.items.iter().next().map(|e| e.key().clone()) };
                 if let Some(k) = first_key {
                     self.items.remove(&k);
                 }
@@ -335,7 +332,10 @@ impl TokenStore {
         let _guard = self.op_mu.lock().await;
         let now = unix_now_secs();
         let exp = now + self.ttl.as_secs() as i64;
-        self.ensure_mem_capacity(now);
+        let is_pending = result.status == crate::types::Judge0Status::IN_QUEUE;
+        if !is_pending {
+            self.ensure_mem_capacity(now);
+        }
 
         if let Some(db) = &self.db {
             let db_c = Arc::clone(db);
@@ -354,7 +354,12 @@ impl TokenStore {
             })
             .await;
         }
-        self.items.insert(result.token.clone(), (exp, result));
+        if is_pending {
+            self.pending.insert(result.token.clone(), (exp, result));
+        } else {
+            self.pending.remove(&result.token);
+            self.items.insert(result.token.clone(), (exp, result));
+        }
     }
 
     /// Update an existing pending submission only if it was not concurrently deleted.
@@ -363,11 +368,12 @@ impl TokenStore {
         let now = unix_now_secs();
         let exp = now + self.ttl.as_secs() as i64;
 
-        let mut exists = self.items.contains_key(&result.token);
-        if let Some(db) = &self.db {
+        let was_in_mem =
+            self.pending.remove(&result.token).is_some() || self.items.contains_key(&result.token);
+        let exists = if let Some(db) = &self.db {
             let db_c = Arc::clone(db);
             let res_c = result.clone();
-            let updated_db = tokio::task::spawn_blocking(move || -> bool {
+            tokio::task::spawn_blocking(move || -> bool {
                 let Ok(payload) = serde_json::to_vec(&res_c) else {
                     return false;
                 };
@@ -386,9 +392,10 @@ impl TokenStore {
                 }
             })
             .await
-            .unwrap_or(false);
-            exists = updated_db;
-        }
+            .unwrap_or(false)
+        } else {
+            was_in_mem
+        };
 
         if exists {
             self.ensure_mem_capacity(now);
@@ -406,9 +413,22 @@ impl TokenStore {
                 return Some(entry.1.clone());
             }
         }
+        if let Some(entry) = self.pending.get(token) {
+            if entry.0 < now {
+                drop(entry);
+                self.pending.remove(token);
+            } else {
+                return Some(entry.1.clone());
+            }
+        }
         let db = self.db.as_ref()?;
         let _guard = self.op_mu.lock().await;
         if let Some(entry) = self.items.get(token) {
+            if entry.0 >= now {
+                return Some(entry.1.clone());
+            }
+        }
+        if let Some(entry) = self.pending.get(token) {
             if entry.0 >= now {
                 return Some(entry.1.clone());
             }
@@ -440,8 +460,12 @@ impl TokenStore {
             if exp < now_after {
                 return None;
             }
-            self.ensure_mem_capacity(now_after);
-            self.items.insert(token.to_string(), (exp, res.clone()));
+            if res.status == crate::types::Judge0Status::IN_QUEUE {
+                self.pending.insert(token.to_string(), (exp, res.clone()));
+            } else {
+                self.ensure_mem_capacity(now_after);
+                self.items.insert(token.to_string(), (exp, res.clone()));
+            }
             return Some(res);
         }
         None
@@ -466,8 +490,9 @@ impl TokenStore {
         } else {
             false
         };
+        let pend_deleted = self.pending.remove(token).is_some();
         let mem_deleted = self.items.remove(token).is_some();
-        Ok(mem_deleted || db_deleted)
+        Ok(mem_deleted || pend_deleted || db_deleted)
     }
 
     pub async fn sweep_expired(&self) -> usize {
@@ -684,13 +709,22 @@ mod tests {
         let reopened2 = TokenStore::new(60, 64, Some(db_str));
         assert!(reopened2.get(&pend_tok).await.is_none());
 
-        // Capacity eviction (> max_entries=64) must never deadlock DashMap shards
+        // Capacity eviction (> max_entries=64) must never evict active IN_QUEUE pending jobs
         let mem_only = TokenStore::new(60, 64, None);
         for i in 0..80 {
-            let mut r = loaded.clone();
-            r.token = format!("fj0-cap-{}", i);
-            mem_only.put(r).await;
+            let mut p = loaded.clone();
+            p.token = format!("fj0-pend-{}", i);
+            p.status = Judge0Status::IN_QUEUE;
+            mem_only.put(p).await;
         }
+        for i in 0..80 {
+            let mut done = loaded.clone();
+            done.token = format!("fj0-pend-{}", i);
+            done.status = Judge0Status::ACCEPTED;
+            mem_only.complete_pending(done).await;
+        }
+        assert!(mem_only.pending.is_empty());
+        assert!(mem_only.get("fj0-pend-79").await.is_some());
         assert!(mem_only.items.len() <= 64);
 
         let _ = std::fs::remove_file(&db_file);
