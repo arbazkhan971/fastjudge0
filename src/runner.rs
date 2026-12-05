@@ -743,7 +743,8 @@ impl Engine {
         };
 
         let argv_refs: Vec<&str> = argv_owned.iter().map(|s| s.as_str()).collect();
-        let (harness_meta, _, _) = match run_isolate(IsolateRunOpts {
+        lease.dirty_reinit = true;
+        let run_res = run_isolate(IsolateRunOpts {
             box_id: lease.box_id,
             use_cg: lease.use_cg,
             cpu_time_s: agg_cpu,
@@ -760,8 +761,9 @@ impl Engine {
             extra_env: &[("LD_LIBRARY_PATH", tc.ld_library_path)],
             argv: &argv_refs,
         })
-        .await
-        {
+        .await;
+        lease.dirty_reinit = false;
+        let (harness_meta, _, _) = match run_res {
             Ok(v) => v,
             Err(e) => {
                 warn!("batch harness isolate failed ({}): {}", spec.name, e);
@@ -954,7 +956,8 @@ impl Engine {
             let compile_script = box_dir.join("compile");
             if compile_script.exists() {
                 let comp_argv = [tc.bash, "compile"];
-                let (cmeta, cout_b, cerr_b) = match run_isolate(IsolateRunOpts {
+                lease.dirty_reinit = true;
+                let comp_res = run_isolate(IsolateRunOpts {
                     box_id: lease.box_id,
                     use_cg: lease.use_cg,
                     cpu_time_s: 15.0,
@@ -975,8 +978,9 @@ impl Engine {
                     ],
                     argv: &comp_argv,
                 })
-                .await
-                {
+                .await;
+                lease.dirty_reinit = false;
+                let (cmeta, cout_b, cerr_b) = match comp_res {
                     Ok(v) => v,
                     Err(e) => {
                         lease.quarantined = true;

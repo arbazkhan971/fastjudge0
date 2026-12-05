@@ -325,6 +325,29 @@ fn approx_result_bytes(res: &InternalResult) -> u64 {
     (out + err + comp + msg + 256) as u64
 }
 
+fn approx_result_cap_bytes(res: &InternalResult) -> u64 {
+    let out = res.stdout.as_ref().map_or(0, |b| b.capacity());
+    let err = res.stderr.as_ref().map_or(0, |b| b.capacity());
+    let comp = res.compile_output.as_ref().map_or(0, |s| s.capacity());
+    let msg = res.message.as_ref().map_or(0, |s| s.capacity());
+    (out + err + comp + msg + 256) as u64
+}
+
+fn shrink_result_buffers(res: &mut InternalResult) {
+    if let Some(ref mut out) = res.stdout {
+        out.shrink_to_fit();
+    }
+    if let Some(ref mut err) = res.stderr {
+        err.shrink_to_fit();
+    }
+    if let Some(ref mut comp) = res.compile_output {
+        comp.shrink_to_fit();
+    }
+    if let Some(ref mut msg) = res.message {
+        msg.shrink_to_fit();
+    }
+}
+
 fn truncate_utf8_shrink(s: &mut String, cap: usize) {
     if s.len() > cap {
         let mut end = cap;
@@ -338,6 +361,9 @@ fn truncate_utf8_shrink(s: &mut String, cap: usize) {
 
 fn fit_result_to_budget(mut res: InternalResult, max_bytes: u64) -> InternalResult {
     if approx_result_bytes(&res) <= max_bytes {
+        if approx_result_cap_bytes(&res) > max_bytes {
+            shrink_result_buffers(&mut res);
+        }
         return res;
     }
     let slice_cap = (max_bytes.saturating_sub(2048) / 3) as usize;
@@ -795,10 +821,15 @@ impl TokenStore {
                 .await;
                 return None;
             } else {
-                let fitted = fit_result_to_budget(res.clone(), self.max_bytes);
-                let b = approx_result_bytes(&fitted);
-                self.ensure_mem_capacity(now_after, b);
-                self.insert_mem_item(token.to_string(), exp, fitted);
+                let b = approx_result_bytes(&res);
+                if b <= self.max_bytes {
+                    self.ensure_mem_capacity(now_after, b);
+                    let mut cached = res.clone();
+                    if approx_result_cap_bytes(&cached) > self.max_bytes {
+                        shrink_result_buffers(&mut cached);
+                    }
+                    self.insert_mem_item(token.to_string(), exp, cached);
+                }
             }
             return Some(res);
         }
@@ -1105,7 +1136,16 @@ mod tests {
             "fitted result byte estimate {} exceeded 1_048_576",
             approx_result_bytes(&fitted)
         );
+        assert!(approx_result_cap_bytes(&fitted) <= 1_048_576);
         assert!(fitted.message.as_ref().unwrap().len() <= 1024);
+
+        // Over-allocated empty/tiny buffers must also shrink within budget
+        let mut over_cap = loaded.clone();
+        let mut big_vec = Vec::with_capacity(2_000_000);
+        big_vec.push(b'x');
+        over_cap.stdout = Some(big_vec);
+        let fitted_cap = fit_result_to_budget(over_cap, 1_048_576);
+        assert!(approx_result_cap_bytes(&fitted_cap) <= 1_048_576);
 
         let _ = std::fs::remove_file(&db_file);
         let _ = std::fs::remove_file(format!("{}-wal", db_str));
