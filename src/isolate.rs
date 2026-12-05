@@ -283,6 +283,7 @@ pub struct IsolateRunOpts<'a> {
     pub max_procs: u32,
     pub max_file_size_kb: u64,
     pub max_output_bytes: usize,
+    pub allow_fcntl_locks: bool,
     pub stdin_bytes: &'a [u8],
     pub redirect_stderr_to_stdout: bool,
     pub extra_env: &'a [(&'a str, &'a str)],
@@ -298,19 +299,26 @@ fn reset_box_cgroup_limits(box_id: u32) {
 }
 
 static SUPPORTS_CG_TIMING: OnceLock<bool> = OnceLock::new();
+static SUPPORTS_SYSCALLS: OnceLock<bool> = OnceLock::new();
+
+fn isolate_help_has(flag: &str) -> bool {
+    std::process::Command::new("isolate")
+        .arg("--help")
+        .output()
+        .map(|o| {
+            let s = String::from_utf8_lossy(&o.stdout);
+            let e = String::from_utf8_lossy(&o.stderr);
+            s.contains(flag) || e.contains(flag)
+        })
+        .unwrap_or(false)
+}
 
 fn supports_cg_timing() -> bool {
-    *SUPPORTS_CG_TIMING.get_or_init(|| {
-        std::process::Command::new("isolate")
-            .arg("--help")
-            .output()
-            .map(|o| {
-                let s = String::from_utf8_lossy(&o.stdout);
-                let e = String::from_utf8_lossy(&o.stderr);
-                s.contains("--cg-timing") || e.contains("--cg-timing")
-            })
-            .unwrap_or(false)
-    })
+    *SUPPORTS_CG_TIMING.get_or_init(|| isolate_help_has("--cg-timing"))
+}
+
+fn supports_syscalls_flag() -> bool {
+    *SUPPORTS_SYSCALLS.get_or_init(|| isolate_help_has("--syscalls"))
 }
 
 pub async fn run_isolate(
@@ -390,6 +398,11 @@ pub async fn run_isolate(
 
     for (k, v) in opts.extra_env {
         cmd.arg("-E").arg(format!("{}={}", k, v));
+    }
+    if opts.allow_fcntl_locks && supports_syscalls_flag() {
+        // Go's compiler locks `trim.txt` inside the box's private GOCACHE via flock();
+        // clear only CF_SYSCALL_FCNTL (4) while keeping keyctl, vsock, and io_uring blocked.
+        cmd.arg("--syscalls=11");
     }
 
     cmd.stdin(Stdio::from(in_file));
