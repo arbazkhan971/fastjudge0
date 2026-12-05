@@ -1192,6 +1192,16 @@ impl Engine {
         } else {
             sub.max_procs
         };
+        let memory_kb = if let Some(ex) = spec.extra {
+            sub.memory_limit_kb.max(ex.min_run_mem_kb)
+        } else {
+            sub.memory_limit_kb
+        };
+        let max_file_size_kb = if let Some(ex) = spec.extra {
+            sub.max_file_size_kb.max(ex.min_run_file_size_kb)
+        } else {
+            sub.max_file_size_kb
+        };
         let mut run_env: Vec<(&str, &str)> = vec![("LD_LIBRARY_PATH", tc.ld_library_path)];
         if let Some(ex) = spec.extra {
             for &(k, v) in ex.extra_env {
@@ -1210,10 +1220,10 @@ impl Engine {
             cpu_time_s: sub.cpu_time_limit,
             cpu_extra_time_s: sub.cpu_extra_time,
             wall_time_s: sub.wall_time_limit,
-            memory_kb: sub.memory_limit_kb,
+            memory_kb,
             stack_kb: sub.stack_limit_kb,
             max_procs,
-            max_file_size_kb: sub.max_file_size_kb,
+            max_file_size_kb,
             max_output_bytes: self.cfg.max_output_bytes,
             allow_fcntl_locks: false,
             stdin_bytes: stdin_slice,

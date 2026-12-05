@@ -2,6 +2,11 @@
 
 All notable changes to FastJudge0 are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.1] - 2026-12-05
+
+### Fixed
+- **F# (`.NET Core 3.1`, ID `87`) Sandbox Floors:** Enforce `min_run_file_size_kb: 32_768` (`-f32768`) and `min_run_mem_kb: 256_000` (`--cg-mem=256000`) in `ExtraLangSpec` so `dotnet fsi` never hits `SIGXFSZ` (`signal 25`) or cgroup OOM under default 1 MiB / 128 MiB request limits.
+
 ## [0.7.0] - 2026-12-05
 
 ### Added

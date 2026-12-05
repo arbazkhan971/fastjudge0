@@ -31,6 +31,8 @@ pub struct ExtraLangSpec {
     pub extra_env: &'static [(&'static str, &'static str)],
     pub min_run_procs: u32,
     pub compile_mem_kb: u64,
+    pub min_run_file_size_kb: u64,
+    pub min_run_mem_kb: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +132,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 44,
@@ -148,6 +152,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 45,
@@ -161,6 +167,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 47,
@@ -174,6 +182,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 48,
@@ -187,6 +197,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 49,
@@ -200,6 +212,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 51,
@@ -213,6 +227,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 64,
         compile_mem_kb: 1_024_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 52,
@@ -229,6 +245,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         )],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 53,
@@ -245,6 +263,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         )],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 55,
@@ -258,6 +278,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[("SBCL_HOME", "/usr/local/sbcl-2.0.0/lib/sbcl")],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 56,
@@ -271,6 +293,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 57,
@@ -284,6 +308,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[("LANG", "C.UTF-8"), ("LC_ALL", "C.UTF-8")],
         min_run_procs: 64,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 58,
@@ -302,6 +328,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 64,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 59,
@@ -318,6 +346,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         )],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 61,
@@ -331,6 +361,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 1_024_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 64,
@@ -344,6 +376,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 65,
@@ -357,6 +391,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 66,
@@ -376,6 +412,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 64,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 67,
@@ -389,6 +427,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 69,
@@ -405,6 +445,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[("PATH", DEFAULT_PATH_WITH_PROLOG)],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 70,
@@ -418,6 +460,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 72,
@@ -431,6 +475,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 75,
@@ -444,6 +490,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 76,
@@ -457,6 +505,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 77,
@@ -470,6 +520,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[("LD_LIBRARY_PATH", "/usr/local/gnucobol-2.2/lib")],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 78,
@@ -483,6 +535,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 64,
         compile_mem_kb: 1_024_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 79,
@@ -501,6 +555,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 80,
@@ -514,6 +570,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 64,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 81,
@@ -527,6 +585,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 64,
         compile_mem_kb: 1_024_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 83,
@@ -540,6 +600,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 64,
         compile_mem_kb: 1_024_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 84,
@@ -553,6 +615,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 64,
         compile_mem_kb: 1_024_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 85,
@@ -566,6 +630,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 0,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 86,
@@ -584,6 +650,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 64,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
     ExtraLangSpec {
         id: 87,
@@ -606,6 +674,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         ],
         min_run_procs: 128,
         compile_mem_kb: 512_000,
+        min_run_file_size_kb: 32_768,
+        min_run_mem_kb: 256_000,
     },
     ExtraLangSpec {
         id: 88,
@@ -624,6 +694,8 @@ const EXTRA_SPECS: &[ExtraLangSpec] = &[
         extra_env: &[],
         min_run_procs: 64,
         compile_mem_kb: 1_024_000,
+        min_run_file_size_kb: 0,
+        min_run_mem_kb: 0,
     },
 ];
 

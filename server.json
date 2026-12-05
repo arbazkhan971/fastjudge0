@@ -7,11 +7,11 @@
     "url": "https://github.com/arbazkhan971/fastjudge0",
     "source": "github"
   },
-  "version": "0.7.0",
+  "version": "0.7.1",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/arbazkhan971/fastjudge0:0.7.0",
+      "identifier": "ghcr.io/arbazkhan971/fastjudge0:0.7.1",
       "transport": {
         "type": "streamable-http",
         "url": "http://127.0.0.1:2358/mcp"
