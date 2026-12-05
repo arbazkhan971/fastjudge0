@@ -300,7 +300,7 @@ pub struct SubmissionRequest {
     pub additional_files: Option<String>,
     #[serde(default)]
     pub files: Option<Vec<InlineFile>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
     #[serde(default)]
     pub compiler_options: Option<String>,

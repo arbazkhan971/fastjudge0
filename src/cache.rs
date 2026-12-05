@@ -249,7 +249,7 @@ pub struct TokenStore {
     ttl: Duration,
     max_entries: usize,
     items: DashMap<String, (i64, InternalResult)>,
-    tombstones: DashMap<String, i64>,
+    op_mu: Arc<tokio::sync::Mutex<()>>,
     db: Option<Arc<StdMutex<Connection>>>,
 }
 
@@ -292,7 +292,7 @@ impl TokenStore {
             ttl: Duration::from_secs(ttl_secs.max(30)),
             max_entries: max_entries.max(64),
             items: DashMap::new(),
-            tombstones: DashMap::new(),
+            op_mu: Arc::new(tokio::sync::Mutex::new(())),
             db,
         }
     }
@@ -310,19 +310,7 @@ impl TokenStore {
             }
             keep
         });
-        self.tombstones.retain(|_, exp| *exp >= now);
         removed
-    }
-
-    fn is_tombstoned(&self, token: &str, now: i64) -> bool {
-        if let Some(exp) = self.tombstones.get(token) {
-            if *exp >= now {
-                return true;
-            }
-            drop(exp);
-            self.tombstones.remove(token);
-        }
-        false
     }
 
     fn ensure_mem_capacity(&self, now: i64) {
@@ -338,10 +326,8 @@ impl TokenStore {
     }
 
     pub async fn put(&self, result: InternalResult) {
+        let _guard = self.op_mu.lock().await;
         let now = unix_now_secs();
-        if self.is_tombstoned(&result.token, now) {
-            return;
-        }
         let exp = now + self.ttl.as_secs() as i64;
         self.ensure_mem_capacity(now);
 
@@ -362,16 +348,50 @@ impl TokenStore {
             })
             .await;
         }
-        if !self.is_tombstoned(&result.token, unix_now_secs()) {
+        self.items.insert(result.token.clone(), (exp, result));
+    }
+
+    /// Update an existing pending submission only if it was not concurrently deleted.
+    pub async fn complete_pending(&self, result: InternalResult) {
+        let _guard = self.op_mu.lock().await;
+        let now = unix_now_secs();
+        let exp = now + self.ttl.as_secs() as i64;
+
+        let mut exists = self.items.contains_key(&result.token);
+        if let Some(db) = &self.db {
+            let db_c = Arc::clone(db);
+            let res_c = result.clone();
+            let updated_db = tokio::task::spawn_blocking(move || -> bool {
+                let Ok(payload) = serde_json::to_vec(&res_c) else {
+                    return false;
+                };
+                let Ok(conn) = db_c.lock() else {
+                    return false;
+                };
+                match conn.execute(
+                    "UPDATE submissions SET payload = ?1, expires_at = ?2 WHERE token = ?3",
+                    params![payload, exp, res_c.token],
+                ) {
+                    Ok(rows) => rows > 0,
+                    Err(e) => {
+                        warn!("SQLite TokenStore complete_pending error: {}", e);
+                        false
+                    }
+                }
+            })
+            .await
+            .unwrap_or(false);
+            exists = updated_db;
+        }
+
+        if exists {
+            self.ensure_mem_capacity(now);
             self.items.insert(result.token.clone(), (exp, result));
         }
     }
 
     pub async fn get(&self, token: &str) -> Option<InternalResult> {
         let now = unix_now_secs();
-        if self.is_tombstoned(token, now) {
-            return None;
-        }
         if let Some(entry) = self.items.get(token) {
             if entry.0 < now {
                 drop(entry);
@@ -380,49 +400,49 @@ impl TokenStore {
                 return Some(entry.1.clone());
             }
         }
-        if let Some(db) = &self.db {
-            let db_c = Arc::clone(db);
-            let tok_c = token.to_string();
-            if let Ok(Some((res, exp))) = tokio::task::spawn_blocking(move || {
-                let conn = db_c.lock().ok()?;
-                let (payload, exp) = conn
-                    .query_row(
-                        "SELECT payload, expires_at FROM submissions WHERE token = ?1",
-                        params![tok_c],
-                        |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
-                    )
-                    .optional()
-                    .ok()??;
-                if exp >= now {
-                    serde_json::from_slice::<InternalResult>(&payload)
-                        .ok()
-                        .map(|r| (r, exp))
-                } else {
-                    let _ =
-                        conn.execute("DELETE FROM submissions WHERE token = ?1", params![tok_c]);
-                    None
-                }
-            })
-            .await
-            {
-                let now_after = unix_now_secs();
-                if exp < now_after || self.is_tombstoned(token, now_after) {
-                    return None;
-                }
-                self.ensure_mem_capacity(now_after);
-                self.items.insert(token.to_string(), (exp, res.clone()));
-                return Some(res);
+        let db = self.db.as_ref()?;
+        let _guard = self.op_mu.lock().await;
+        if let Some(entry) = self.items.get(token) {
+            if entry.0 >= now {
+                return Some(entry.1.clone());
             }
+        }
+        let db_c = Arc::clone(db);
+        let tok_c = token.to_string();
+        if let Ok(Some((res, exp))) = tokio::task::spawn_blocking(move || {
+            let conn = db_c.lock().ok()?;
+            let (payload, exp) = conn
+                .query_row(
+                    "SELECT payload, expires_at FROM submissions WHERE token = ?1",
+                    params![tok_c],
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()
+                .ok()??;
+            if exp >= now {
+                serde_json::from_slice::<InternalResult>(&payload)
+                    .ok()
+                    .map(|r| (r, exp))
+            } else {
+                let _ = conn.execute("DELETE FROM submissions WHERE token = ?1", params![tok_c]);
+                None
+            }
+        })
+        .await
+        {
+            let now_after = unix_now_secs();
+            if exp < now_after {
+                return None;
+            }
+            self.ensure_mem_capacity(now_after);
+            self.items.insert(token.to_string(), (exp, res.clone()));
+            return Some(res);
         }
         None
     }
 
     pub async fn delete(&self, token: &str) -> Result<bool, String> {
-        let now = unix_now_secs();
-        let tomb_exp = now + self.ttl.as_secs() as i64;
-        self.tombstones.insert(token.to_string(), tomb_exp);
-        let mem_deleted = self.items.remove(token).is_some();
-
+        let _guard = self.op_mu.lock().await;
         let db_deleted = if let Some(db) = &self.db {
             let db_c = Arc::clone(db);
             let tok_c = token.to_string();
@@ -440,6 +460,7 @@ impl TokenStore {
         } else {
             false
         };
+        let mem_deleted = self.items.remove(token).is_some();
         Ok(mem_deleted || db_deleted)
     }
 
@@ -614,10 +635,30 @@ mod tests {
         assert!(reopened.delete(&tok).await.unwrap());
         assert!(reopened.get(&tok).await.is_none());
 
-        // Attempting to re-put a deleted tombstone token must not resurrect it
+        // Pending async completion must NOT resurrect a deleted token even across reopen
+        let pend_tok = TokenStore::new_token();
         reopened
             .put(InternalResult {
-                token: tok.clone(),
+                token: pend_tok.clone(),
+                language_id: 71,
+                status: Judge0Status::IN_QUEUE,
+                stdout: None,
+                stderr: None,
+                compile_output: None,
+                message: None,
+                time: None,
+                wall_time: None,
+                memory: None,
+                exit_code: None,
+                exit_signal: None,
+                created_at: "2026-12-05T00:00:00.000Z".to_string(),
+                finished_at: "2026-12-05T00:00:00.000Z".to_string(),
+            })
+            .await;
+        assert!(reopened.delete(&pend_tok).await.unwrap());
+        reopened
+            .complete_pending(InternalResult {
+                token: pend_tok.clone(),
                 language_id: 71,
                 status: Judge0Status::ACCEPTED,
                 stdout: Some(b"zombie\n".to_vec()),
@@ -633,7 +674,9 @@ mod tests {
                 finished_at: "2026-12-05T00:00:00.001Z".to_string(),
             })
             .await;
-        assert!(reopened.get(&tok).await.is_none());
+        assert!(reopened.get(&pend_tok).await.is_none());
+        let reopened2 = TokenStore::new(60, 64, Some(db_str));
+        assert!(reopened2.get(&pend_tok).await.is_none());
 
         // Capacity eviction (> max_entries=64) must never deadlock DashMap shards
         let mem_only = TokenStore::new(60, 64, None);

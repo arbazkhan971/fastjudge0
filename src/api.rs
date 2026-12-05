@@ -441,7 +441,7 @@ async fn submit_single(
                 .await;
             if let Some(mut res) = slots[0].take() {
                 res.token = tok_c;
-                eng.tokens.put(res.clone()).await;
+                eng.tokens.complete_pending(res.clone()).await;
                 if eng.cfg.enable_callbacks {
                     if let Some(url) = cb_url {
                         spawn_callback_delivery(
@@ -769,7 +769,7 @@ async fn submit_batch(
                         if st_id != 3 {
                             failed = true;
                         }
-                        *wire_slot = Some(val);
+                        *wire_slot = Some(filter_json_fields(val, fields_opt));
                     }
                     Err((status, val)) => return (status, Json(val)).into_response(),
                 }
@@ -1033,6 +1033,74 @@ async fn delete_single(
         .into_response()
 }
 
+fn filter_json_fields(val: serde_json::Value, fields: Option<&str>) -> serde_json::Value {
+    let Some(f_str) = fields else {
+        return val;
+    };
+    let trimmed = f_str.trim();
+    if trimmed.is_empty() || trimmed == "*" {
+        return val;
+    }
+    if let serde_json::Value::Object(mut map) = val {
+        let wanted: std::collections::HashSet<&str> = trimmed
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        map.retain(|k, _| wanted.contains(k.as_str()));
+        serde_json::Value::Object(map)
+    } else {
+        val
+    }
+}
+
+fn spawn_proxied_callback_tracker(
+    engine: Arc<Engine>,
+    token: String,
+    cb_url: String,
+    auth_header_val: Option<axum::http::HeaderValue>,
+) {
+    tokio::spawn(async move {
+        let Some(upstream) = engine.cfg.upstream_judge0_url.as_ref() else {
+            return;
+        };
+        let Ok(mut url) = reqwest::Url::parse(&format!("{}/submissions/{}", upstream, token))
+        else {
+            return;
+        };
+        url.query_pairs_mut().append_pair("base64_encoded", "true");
+        for _ in 0..150 {
+            let mut req = engine.http.get(url.clone());
+            if let Some(ref hv) = auth_header_val {
+                req = req.header(&engine.cfg.authn_header, hv);
+            }
+            if let Ok(resp) = req.send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                        let st_id = val
+                            .get("status")
+                            .and_then(|s| s.get("id"))
+                            .and_then(|i| i.as_u64())
+                            .unwrap_or(0);
+                        if st_id >= 3 {
+                            spawn_callback_delivery(
+                                engine.http.clone(),
+                                cb_url,
+                                val,
+                                engine.cfg.allow_private_callbacks,
+                            );
+                            return;
+                        }
+                    }
+                } else if resp.status().is_client_error() {
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    });
+}
+
 async fn sanitize_proxy_request(
     engine: &Engine,
     req_body: &SubmissionRequest,
@@ -1050,14 +1118,12 @@ async fn sanitize_proxy_request(
     } else {
         None
     };
-    // Always strip callback_url before forwarding upstream so Judge0 cannot bypass
-    // FastJudge0's SSRF DNS-pinning and redirect policy.
     sanitized.callback_url = None;
     Ok((sanitized, local_cb))
 }
 
 async fn proxy_single_wait_val(
-    engine: &Engine,
+    engine: &Arc<Engine>,
     b64: bool,
     fields: Option<&str>,
     headers: &HeaderMap,
@@ -1083,9 +1149,27 @@ async fn proxy_single_wait_val(
         .metrics
         .upstream_proxied
         .fetch_add(1, Ordering::Relaxed);
-    let mut url = format!("{}/submissions/?base64_encoded={}&wait=true", upstream, b64);
-    if let Some(f) = fields {
-        url.push_str(&format!("&fields={}", f));
+    let mut url = reqwest::Url::parse(&format!("{}/submissions/", upstream)).map_err(|_| {
+        (
+            StatusCode::BAD_GATEWAY,
+            serde_json::json!({"error": "invalid upstream url"}),
+        )
+    })?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("base64_encoded", if b64 { "true" } else { "false" });
+        pairs.append_pair("wait", "true");
+        if let Some(f) = fields {
+            let trimmed = f.trim();
+            if !trimmed.is_empty() && trimmed != "*" {
+                let has_status = trimmed.split(',').any(|p| p.trim() == "status");
+                if has_status {
+                    pairs.append_pair("fields", trimmed);
+                } else {
+                    pairs.append_pair("fields", &format!("{},status", trimmed));
+                }
+            }
+        }
     }
     let mut req = engine.http.post(url).json(&sanitized);
     if let Some(v) = headers.get(&engine.cfg.authn_header) {
@@ -1108,18 +1192,27 @@ async fn proxy_single_wait_val(
         return Err((st, val));
     }
     if let Some(cb_url) = local_cb {
-        spawn_callback_delivery(
-            engine.http.clone(),
-            cb_url,
-            val.clone(),
-            engine.cfg.allow_private_callbacks,
-        );
+        if let Some(tok) = val.get("token").and_then(|t| t.as_str()) {
+            spawn_proxied_callback_tracker(
+                Arc::clone(engine),
+                tok.to_string(),
+                cb_url,
+                headers.get(&engine.cfg.authn_header).cloned(),
+            );
+        } else {
+            spawn_callback_delivery(
+                engine.http.clone(),
+                cb_url,
+                val.clone(),
+                engine.cfg.allow_private_callbacks,
+            );
+        }
     }
     Ok(val)
 }
 
 async fn proxy_single_submit(
-    engine: &Engine,
+    engine: &Arc<Engine>,
     b64: bool,
     wait: bool,
     headers: HeaderMap,
@@ -1148,10 +1241,18 @@ async fn proxy_single_submit(
         .metrics
         .upstream_proxied
         .fetch_add(1, Ordering::Relaxed);
-    let url = format!(
-        "{}/submissions/?base64_encoded={}&wait={}",
-        upstream, b64, wait
-    );
+    let Ok(mut url) = reqwest::Url::parse(&format!("{}/submissions/", upstream)) else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({"error": "invalid upstream url"})),
+        )
+            .into_response();
+    };
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("base64_encoded", if b64 { "true" } else { "false" });
+        pairs.append_pair("wait", if wait { "true" } else { "false" });
+    }
     let mut req = engine.http.post(url).json(&sanitized);
     if let Some(v) = headers.get(&engine.cfg.authn_header) {
         req = req.header(&engine.cfg.authn_header, v);
@@ -1162,14 +1263,23 @@ async fn proxy_single_submit(
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             match resp.json::<serde_json::Value>().await {
                 Ok(val) => {
-                    if wait && st.is_success() {
+                    if st.is_success() {
                         if let Some(cb_url) = local_cb {
-                            spawn_callback_delivery(
-                                engine.http.clone(),
-                                cb_url,
-                                val.clone(),
-                                engine.cfg.allow_private_callbacks,
-                            );
+                            if let Some(tok) = val.get("token").and_then(|t| t.as_str()) {
+                                spawn_proxied_callback_tracker(
+                                    Arc::clone(engine),
+                                    tok.to_string(),
+                                    cb_url,
+                                    headers.get(&engine.cfg.authn_header).cloned(),
+                                );
+                            } else if wait {
+                                spawn_callback_delivery(
+                                    engine.http.clone(),
+                                    cb_url,
+                                    val.clone(),
+                                    engine.cfg.allow_private_callbacks,
+                                );
+                            }
                         }
                     }
                     (st, Json(val)).into_response()
@@ -1190,20 +1300,22 @@ async fn proxy_single_submit(
 }
 
 async fn proxy_batch_submit(
-    engine: &Engine,
+    engine: &Arc<Engine>,
     b64: bool,
     headers: &HeaderMap,
     items: &[(usize, SubmissionRequest)],
 ) -> Result<Vec<(usize, serde_json::Value)>, (StatusCode, serde_json::Value)> {
     let mut sanitized_reqs = Vec::with_capacity(items.len());
+    let mut local_cbs: Vec<Option<String>> = Vec::with_capacity(items.len());
     for (idx, r) in items {
-        let (s, _) = sanitize_proxy_request(engine, r).await.map_err(|e| {
+        let (s, cb) = sanitize_proxy_request(engine, r).await.map_err(|e| {
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 serde_json::json!({"error": format!("item {}: {}", idx, e)}),
             )
         })?;
         sanitized_reqs.push(s);
+        local_cbs.push(cb);
     }
     let Some(upstream) = &engine.cfg.upstream_judge0_url else {
         return Err((
@@ -1216,7 +1328,15 @@ async fn proxy_batch_submit(
         .upstream_proxied
         .fetch_add(sanitized_reqs.len() as u64, Ordering::Relaxed);
 
-    let url = format!("{}/submissions/batch?base64_encoded={}", upstream, b64);
+    let mut url =
+        reqwest::Url::parse(&format!("{}/submissions/batch", upstream)).map_err(|_| {
+            (
+                StatusCode::BAD_GATEWAY,
+                serde_json::json!({"error": "invalid upstream url"}),
+            )
+        })?;
+    url.query_pairs_mut()
+        .append_pair("base64_encoded", if b64 { "true" } else { "false" });
     let mut req = engine
         .http
         .post(url)
@@ -1254,11 +1374,39 @@ async fn proxy_batch_submit(
         ));
     }
 
+    let auth_hv = headers.get(&engine.cfg.authn_header).cloned();
     let _ = std::mem::size_of::<SubmissionResultWire>();
     Ok(items
         .iter()
         .zip(receipts)
-        .map(|((orig_idx, _), rec)| (*orig_idx, rec))
+        .zip(local_cbs)
+        .map(|(((orig_idx, _), rec), cb_opt)| {
+            if let Some(cb_url) = cb_opt {
+                if let Some(tok) = rec.get("token").and_then(|t| t.as_str()) {
+                    spawn_proxied_callback_tracker(
+                        Arc::clone(engine),
+                        tok.to_string(),
+                        cb_url,
+                        auth_hv.clone(),
+                    );
+                } else {
+                    let st_id = rec
+                        .get("status")
+                        .and_then(|s| s.get("id"))
+                        .and_then(|i| i.as_u64())
+                        .unwrap_or(0);
+                    if st_id >= 3 {
+                        spawn_callback_delivery(
+                            engine.http.clone(),
+                            cb_url,
+                            rec.clone(),
+                            engine.cfg.allow_private_callbacks,
+                        );
+                    }
+                }
+            }
+            (*orig_idx, rec)
+        })
         .collect())
 }
 
