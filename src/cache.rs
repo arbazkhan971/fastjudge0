@@ -229,17 +229,14 @@ fn copy_dir_rec(
         }
         let dst_path = dst_dir.join(&fname);
         if meta.file_type().is_dir() {
+            *file_count += 1;
+            if *file_count > 512 {
+                return Err("compiled artifact entry count exceeds 512 limit".to_string());
+            }
             if let Ok(dm) = std::fs::symlink_metadata(&dst_path) {
                 if dm.file_type().is_symlink() || !dm.file_type().is_dir() {
                     return Err(format!("refusing to traverse non-directory '{}'", rel_path));
                 }
-            } else {
-                std::fs::create_dir(&dst_path)
-                    .map_err(|e| format!("create dir '{}': {}", rel_path, e))?;
-                let _ = std::fs::set_permissions(
-                    &dst_path,
-                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
-                );
             }
             copy_dir_rec(
                 &path,
@@ -258,7 +255,7 @@ fn copy_dir_rec(
         }
         *file_count += 1;
         if *file_count > 512 {
-            return Err("compiled artifact file count exceeds 512 limit".to_string());
+            return Err("compiled artifact entry count exceeds 512 limit".to_string());
         }
         let rem = max_total_bytes.saturating_sub(*total_bytes);
         if meta.len() > rem {
@@ -286,6 +283,12 @@ fn copy_dir_rec(
             return Err(format!("artifact '{}' exceeds byte cap", rel_path));
         }
 
+        if let Some(parent) = dst_path.parent() {
+            if !parent.exists() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create parent dir for '{}': {}", rel_path, e))?;
+            }
+        }
         if let Ok(dst_meta) = std::fs::symlink_metadata(&dst_path) {
             if dst_meta.file_type().is_symlink() || !dst_meta.file_type().is_file() {
                 return Err(format!("refusing to overwrite non-regular '{}'", rel_path));
@@ -329,6 +332,7 @@ pub struct TokenStore {
     current_bytes: AtomicU64,
     items: DashMap<String, (i64, u64, InternalResult)>,
     pending: DashMap<String, (i64, InternalResult)>,
+    stale_pending_deletes: DashMap<String, i64>,
     op_mu: Arc<tokio::sync::Mutex<()>>,
     db: Option<Arc<StdMutex<Connection>>>,
 }
@@ -380,6 +384,7 @@ impl TokenStore {
             current_bytes: AtomicU64::new(0),
             items: DashMap::new(),
             pending: DashMap::new(),
+            stale_pending_deletes: DashMap::new(),
             op_mu: Arc::new(tokio::sync::Mutex::new(())),
             db,
         }
@@ -391,6 +396,9 @@ impl TokenStore {
 
     fn insert_mem_item(&self, token: String, exp: i64, res: InternalResult) {
         let bytes = approx_result_bytes(&res);
+        if bytes > self.max_bytes {
+            return;
+        }
         if let Some(old) = self.items.insert(token, (exp, bytes, res)) {
             self.current_bytes.fetch_sub(old.1, Ordering::Relaxed);
         }
@@ -420,10 +428,14 @@ impl TokenStore {
             }
         }
         self.pending.retain(|_, (exp, _)| *exp >= now);
+        self.stale_pending_deletes.retain(|_, exp| *exp >= now);
         removed
     }
 
     fn ensure_mem_capacity(&self, now: i64, incoming_bytes: u64) {
+        if incoming_bytes > self.max_bytes {
+            return;
+        }
         if self.items.len() >= self.max_entries
             || self
                 .current_bytes
@@ -554,9 +566,11 @@ impl TokenStore {
         let incoming_bytes = approx_result_bytes(&result);
 
         let was_in_mem = self.pending.contains_key(&tok) || self.items.contains_key(&tok);
+        let stale_ref = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let exists = if let Some(db) = &self.db {
             let db_c = Arc::clone(db);
             let res_c = result.clone();
+            let stale_c = Arc::clone(&stale_ref);
             tokio::task::spawn_blocking(move || -> bool {
                 let Ok(payload) = serde_json::to_vec(&res_c) else {
                     return was_in_mem;
@@ -582,12 +596,20 @@ impl TokenStore {
                         }
                     }
                 }
-                // Best-effort clear stale IN_QUEUE row if all retries failed so restarts don't revert
-                if let Ok(conn) = db_c.lock() {
-                    let _ = conn.execute(
-                        "DELETE FROM submissions WHERE token = ?1",
-                        params![res_c.token],
-                    );
+                // Best-effort clear stale IN_QUEUE row if retries exhausted; record for reconciliation if delete also fails.
+                let cleared = db_c
+                    .lock()
+                    .ok()
+                    .and_then(|conn| {
+                        conn.execute(
+                            "DELETE FROM submissions WHERE token = ?1",
+                            params![res_c.token],
+                        )
+                        .ok()
+                    })
+                    .is_some();
+                if !cleared {
+                    stale_c.store(true, Ordering::Relaxed);
                 }
                 was_in_mem
             })
@@ -597,9 +619,19 @@ impl TokenStore {
             was_in_mem
         };
 
+        if stale_ref.load(Ordering::Relaxed) && self.stale_pending_deletes.len() < 1024 {
+            self.stale_pending_deletes.insert(tok.clone(), exp);
+        }
         if exists {
-            self.ensure_mem_capacity(now, incoming_bytes);
-            self.insert_mem_item(tok.clone(), exp, result);
+            if incoming_bytes <= self.max_bytes {
+                self.ensure_mem_capacity(now, incoming_bytes);
+                self.insert_mem_item(tok.clone(), exp, result);
+            } else {
+                warn!(
+                    "token {} result ({} bytes) exceeds TOKEN_MAX_BYTES ({}); kept in DB only if enabled",
+                    tok, incoming_bytes, self.max_bytes
+                );
+            }
         }
         self.pending.remove(&tok);
     }
@@ -639,6 +671,25 @@ impl TokenStore {
             if entry.0 >= now {
                 return Some(entry.1.clone());
             }
+        }
+        if self.stale_pending_deletes.contains_key(token) {
+            let db_c = Arc::clone(db);
+            let tok_c = token.to_string();
+            let cleaned = tokio::task::spawn_blocking(move || {
+                db_c.lock()
+                    .ok()
+                    .and_then(|conn| {
+                        conn.execute("DELETE FROM submissions WHERE token = ?1", params![tok_c])
+                            .ok()
+                    })
+                    .is_some()
+            })
+            .await
+            .unwrap_or(false);
+            if cleaned {
+                self.stale_pending_deletes.remove(token);
+            }
+            return None;
         }
         let db_c = Arc::clone(db);
         let tok_c = token.to_string();

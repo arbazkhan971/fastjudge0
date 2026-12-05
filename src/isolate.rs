@@ -143,41 +143,61 @@ impl BoxPool {
     }
 
     pub async fn acquire(self: &Arc<Self>) -> Result<BoxLease, String> {
-        let permit = self
-            .permits
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| "isolate worker semaphore closed".to_string())?;
-
-        let (box_id, box_dir) = {
-            let mut rx = self.rx.lock().await;
-            tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let permit = self
+                .permits
+                .clone()
+                .acquire_owned()
                 .await
-                .map_err(|_| "timed out waiting for healthy isolate box".to_string())?
-                .ok_or_else(|| "isolate box pool exhausted (boxes quarantined)".to_string())?
-        };
+                .map_err(|_| "isolate worker semaphore closed".to_string())?;
 
-        self.metrics.active_workers.fetch_add(1, Ordering::Relaxed);
-        Ok(BoxLease {
-            box_id,
-            box_dir,
-            use_cg: self.use_cg,
-            pool: Arc::clone(self),
-            dirty_reinit: false,
-            quarantined: false,
-            _permit: Some(permit),
+            let (box_id, box_dir) = {
+                let mut rx = self.rx.lock().await;
+                rx.recv()
+                    .await
+                    .ok_or_else(|| "isolate box pool exhausted (boxes quarantined)".to_string())?
+            };
+
+            self.metrics.active_workers.fetch_add(1, Ordering::Relaxed);
+            Ok(BoxLease {
+                box_id,
+                box_dir,
+                use_cg: self.use_cg,
+                pool: Arc::clone(self),
+                dirty_reinit: false,
+                quarantined: false,
+                _permit: Some(permit),
+            })
         })
+        .await
+        .map_err(|_| "timed out waiting for healthy isolate box".to_string())?
     }
 
     fn return_box(self: &Arc<Self>, box_id: u32, _dirty_reinit: bool, quarantined: bool) {
         let pool = Arc::clone(self);
         tokio::spawn(async move {
             if quarantined {
-                let _ = cleanup_single_box(box_id, pool.use_cg).await;
-                pool.metrics.unhealthy_boxes.fetch_add(1, Ordering::Relaxed);
-                pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
-                error!("quarantined unhealthy isolate box {}", box_id);
+                // Retry cleanup once in case a cancelled child process is tearing down.
+                if cleanup_single_box(box_id, pool.use_cg).await.is_err() {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    if cleanup_single_box(box_id, pool.use_cg).await.is_err() {
+                        pool.metrics.unhealthy_boxes.fetch_add(1, Ordering::Relaxed);
+                        pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
+                        error!("quarantined unhealthy isolate box {}", box_id);
+                        return;
+                    }
+                }
+                match init_single_box(box_id, pool.use_cg).await {
+                    Ok(fresh_dir) => {
+                        pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
+                        let _ = pool.tx.send((box_id, fresh_dir)).await;
+                    }
+                    Err(e) => {
+                        pool.metrics.unhealthy_boxes.fetch_add(1, Ordering::Relaxed);
+                        pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
+                        error!("quarantined unhealthy isolate box {}: {}", box_id, e);
+                    }
+                }
                 return;
             }
 
@@ -248,7 +268,15 @@ async fn cleanup_single_box(box_id: u32, use_cg: bool) -> Result<(), String> {
 }
 
 async fn init_single_box(box_id: u32, use_cg: bool) -> Result<PathBuf, String> {
-    let _ = cleanup_single_box(box_id, use_cg).await;
+    if let Err(e) = cleanup_single_box(box_id, use_cg).await {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        cleanup_single_box(box_id, use_cg).await.map_err(|e2| {
+            format!(
+                "cleanup before init failed for box {}: {} ({})",
+                box_id, e, e2
+            )
+        })?;
+    }
 
     let mut args = Vec::new();
     if use_cg {

@@ -1357,7 +1357,7 @@ async fn proxy_batch_submit(
     let resp = req.send().await.map_err(|e| {
         (
             StatusCode::BAD_GATEWAY,
-            serde_json::json!({"error": e.to_string()}),
+            serde_json::json!({"error": e.without_url().to_string()}),
         )
     })?;
     let st = resp.status();
@@ -1371,7 +1371,7 @@ async fn proxy_batch_submit(
     let receipts: Vec<serde_json::Value> = resp.json().await.map_err(|e| {
         (
             StatusCode::BAD_GATEWAY,
-            serde_json::json!({"error": e.to_string()}),
+            serde_json::json!({"error": e.without_url().to_string()}),
         )
     })?;
     if receipts.len() != items.len() {
