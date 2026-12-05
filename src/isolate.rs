@@ -173,59 +173,31 @@ impl BoxPool {
         .map_err(|_| "timed out waiting for healthy isolate box".to_string())?
     }
 
-    fn return_box(self: &Arc<Self>, box_id: u32, _dirty_reinit: bool, quarantined: bool) {
+    fn return_box(self: &Arc<Self>, box_id: u32, _dirty_reinit: bool, _quarantined: bool) {
         let pool = Arc::clone(self);
         tokio::spawn(async move {
-            if quarantined {
-                // Retry cleanup once in case a cancelled child process is tearing down.
-                if cleanup_single_box(box_id, pool.use_cg).await.is_err() {
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    if cleanup_single_box(box_id, pool.use_cg).await.is_err() {
-                        pool.metrics.unhealthy_boxes.fetch_add(1, Ordering::Relaxed);
-                        pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
-                        error!("quarantined unhealthy isolate box {}", box_id);
-                        return;
-                    }
+            // Always run verified `--cleanup && --init` with bounded backoff retries so
+            // cancelled descendants exit cleanly and transient failures recover capacity.
+            let mut last_err = String::new();
+            for delay_ms in [0u64, 250, 750] {
+                if delay_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 }
                 match init_single_box(box_id, pool.use_cg).await {
                     Ok(fresh_dir) => {
                         pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
                         let _ = pool.tx.send((box_id, fresh_dir)).await;
+                        return;
                     }
-                    Err(e) => {
-                        pool.metrics.unhealthy_boxes.fetch_add(1, Ordering::Relaxed);
-                        pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
-                        error!("quarantined unhealthy isolate box {}: {}", box_id, e);
-                    }
-                }
-                return;
-            }
-
-            // Full `isolate --cleanup && --init` sweeps BOTH `/box` AND sandbox `/tmp`
-            // (as well as resetting cgroup accounting), eliminating cross-tenant leaks.
-            match init_single_box(box_id, pool.use_cg).await {
-                Ok(fresh_dir) => {
-                    pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
-                    let _ = pool.tx.send((box_id, fresh_dir)).await;
-                }
-                Err(e) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    match init_single_box(box_id, pool.use_cg).await {
-                        Ok(fresh_dir) => {
-                            pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
-                            let _ = pool.tx.send((box_id, fresh_dir)).await;
-                        }
-                        Err(_) => {
-                            pool.metrics.unhealthy_boxes.fetch_add(1, Ordering::Relaxed);
-                            pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
-                            error!(
-                                "reinit failed for box {}, quarantining to prevent dirty reuse: {}",
-                                box_id, e
-                            );
-                        }
-                    }
+                    Err(e) => last_err = e,
                 }
             }
+            pool.metrics.unhealthy_boxes.fetch_add(1, Ordering::Relaxed);
+            pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
+            error!(
+                "reinit failed for box {}, quarantining to prevent dirty reuse: {}",
+                box_id, last_err
+            );
         });
     }
 }

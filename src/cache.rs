@@ -325,6 +325,38 @@ fn approx_result_bytes(res: &InternalResult) -> u64 {
     (out + err + comp + msg + 256) as u64
 }
 
+fn fit_result_to_budget(mut res: InternalResult, max_bytes: u64) -> InternalResult {
+    if approx_result_bytes(&res) <= max_bytes {
+        return res;
+    }
+    let slice_cap = (max_bytes.saturating_sub(1024) / 3) as usize;
+    if let Some(ref mut out) = res.stdout {
+        if out.len() > slice_cap {
+            out.truncate(slice_cap);
+        }
+    }
+    if let Some(ref mut err) = res.stderr {
+        if err.len() > slice_cap {
+            err.truncate(slice_cap);
+        }
+    }
+    if let Some(ref mut comp) = res.compile_output {
+        if comp.len() > slice_cap {
+            let mut end = slice_cap;
+            while end > 0 && !comp.is_char_boundary(end) {
+                end -= 1;
+            }
+            comp.truncate(end);
+        }
+    }
+    let note = "Output truncated in RAM to fit TOKEN_MAX_BYTES";
+    res.message = Some(match res.message.take() {
+        Some(m) if !m.is_empty() => format!("{} ({})", m, note),
+        _ => note.to_string(),
+    });
+    res
+}
+
 pub struct TokenStore {
     ttl: Duration,
     max_entries: usize,
@@ -360,13 +392,20 @@ impl TokenStore {
                          CREATE TABLE IF NOT EXISTS submissions (
                            token TEXT PRIMARY KEY,
                            payload BLOB NOT NULL,
-                           expires_at INTEGER NOT NULL
+                           expires_at INTEGER NOT NULL,
+                           is_pending INTEGER NOT NULL DEFAULT 0
                          );
                          CREATE INDEX IF NOT EXISTS idx_submissions_exp ON submissions(expires_at);",
                     ) {
                         warn!("failed initializing SQLite TokenStore at {}: {}", p, e);
                         None
                     } else {
+                        let _ = conn.execute(
+                            "ALTER TABLE submissions ADD COLUMN is_pending INTEGER NOT NULL DEFAULT 0",
+                            [],
+                        );
+                        // Any IN_QUEUE row left from a crashed/restarted process can never complete.
+                        let _ = conn.execute("DELETE FROM submissions WHERE is_pending = 1", []);
                         Some(Arc::new(StdMutex::new(conn)))
                     }
                 }
@@ -462,16 +501,12 @@ impl TokenStore {
         }
     }
 
-    /// Persist a pending `wait=false` receipt strictly (returning Err so caller emits 503 if DB fails).
     pub async fn put_checked(&self, result: InternalResult) -> Result<(), String> {
         let _guard = self.op_mu.lock().await;
         let now = unix_now_secs();
         let exp = now + self.ttl.as_secs() as i64;
-        let incoming_bytes = approx_result_bytes(&result);
         let is_pending = result.status == crate::types::Judge0Status::IN_QUEUE;
-        if !is_pending {
-            self.ensure_mem_capacity(now, incoming_bytes);
-        }
+        let is_pend_num: i64 = if is_pending { 1 } else { 0 };
 
         if let Some(db) = &self.db {
             let db_c = Arc::clone(db);
@@ -488,8 +523,8 @@ impl TokenStore {
                         .lock()
                         .map_err(|_| "token store mutex poisoned".to_string())?;
                     match conn.execute(
-                        "INSERT OR REPLACE INTO submissions (token, payload, expires_at) VALUES (?1, ?2, ?3)",
-                        params![res_c.token, payload, exp],
+                        "INSERT OR REPLACE INTO submissions (token, payload, expires_at, is_pending) VALUES (?1, ?2, ?3, ?4)",
+                        params![res_c.token, payload, exp, is_pend_num],
                     ) {
                         Ok(_) => return Ok(()),
                         Err(e) => {
@@ -507,7 +542,9 @@ impl TokenStore {
             self.pending.insert(result.token.clone(), (exp, result));
         } else {
             let tok = result.token.clone();
-            self.insert_mem_item(tok.clone(), exp, result);
+            let fitted = fit_result_to_budget(result, self.max_bytes);
+            self.ensure_mem_capacity(now, approx_result_bytes(&fitted));
+            self.insert_mem_item(tok.clone(), exp, fitted);
             self.pending.remove(&tok);
         }
         Ok(())
@@ -519,15 +556,17 @@ impl TokenStore {
         let now = unix_now_secs();
         let exp = now + self.ttl.as_secs() as i64;
         let is_pending = result.status == crate::types::Judge0Status::IN_QUEUE;
-        let incoming_bytes = approx_result_bytes(&result);
+        let is_pend_num: i64 = if is_pending { 1 } else { 0 };
 
         if is_pending {
             self.pending
                 .insert(result.token.clone(), (exp, result.clone()));
         } else {
-            self.ensure_mem_capacity(now, incoming_bytes);
-            self.insert_mem_item(result.token.clone(), exp, result.clone());
-            self.pending.remove(&result.token);
+            let tok = result.token.clone();
+            let fitted = fit_result_to_budget(result.clone(), self.max_bytes);
+            self.ensure_mem_capacity(now, approx_result_bytes(&fitted));
+            self.insert_mem_item(tok.clone(), exp, fitted);
+            self.pending.remove(&tok);
         }
 
         if let Some(db) = &self.db {
@@ -543,8 +582,8 @@ impl TokenStore {
                             return;
                         };
                         match conn.execute(
-                            "INSERT OR REPLACE INTO submissions (token, payload, expires_at) VALUES (?1, ?2, ?3)",
-                            params![res_c.token, payload, exp],
+                            "INSERT OR REPLACE INTO submissions (token, payload, expires_at, is_pending) VALUES (?1, ?2, ?3, ?4)",
+                            params![res_c.token, payload, exp, is_pend_num],
                         ) {
                             Ok(_) => return,
                             Err(e) => warn!("SQLite TokenStore put attempt {} error: {}", i + 1, e),
@@ -563,7 +602,6 @@ impl TokenStore {
         let now = unix_now_secs();
         let exp = now + self.ttl.as_secs() as i64;
         let tok = result.token.clone();
-        let incoming_bytes = approx_result_bytes(&result);
 
         let was_in_mem = self.pending.contains_key(&tok) || self.items.contains_key(&tok);
         let stale_ref = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -583,7 +621,7 @@ impl TokenStore {
                         return was_in_mem;
                     };
                     match conn.execute(
-                        "UPDATE submissions SET payload = ?1, expires_at = ?2 WHERE token = ?3",
+                        "UPDATE submissions SET payload = ?1, expires_at = ?2, is_pending = 0 WHERE token = ?3",
                         params![payload, exp, res_c.token],
                     ) {
                         Ok(rows) => return rows > 0,
@@ -596,7 +634,6 @@ impl TokenStore {
                         }
                     }
                 }
-                // Best-effort clear stale IN_QUEUE row if retries exhausted; record for reconciliation if delete also fails.
                 let cleared = db_c
                     .lock()
                     .ok()
@@ -619,19 +656,24 @@ impl TokenStore {
             was_in_mem
         };
 
-        if stale_ref.load(Ordering::Relaxed) && self.stale_pending_deletes.len() < 1024 {
+        if stale_ref.load(Ordering::Relaxed) {
+            if self.stale_pending_deletes.len() >= 1024 {
+                let evict_k = {
+                    self.stale_pending_deletes
+                        .iter()
+                        .next()
+                        .map(|e| e.key().clone())
+                };
+                if let Some(k) = evict_k {
+                    self.stale_pending_deletes.remove(&k);
+                }
+            }
             self.stale_pending_deletes.insert(tok.clone(), exp);
         }
         if exists {
-            if incoming_bytes <= self.max_bytes {
-                self.ensure_mem_capacity(now, incoming_bytes);
-                self.insert_mem_item(tok.clone(), exp, result);
-            } else {
-                warn!(
-                    "token {} result ({} bytes) exceeds TOKEN_MAX_BYTES ({}); kept in DB only if enabled",
-                    tok, incoming_bytes, self.max_bytes
-                );
-            }
+            let fitted = fit_result_to_budget(result, self.max_bytes);
+            self.ensure_mem_capacity(now, approx_result_bytes(&fitted));
+            self.insert_mem_item(tok.clone(), exp, fitted);
         }
         self.pending.remove(&tok);
     }

@@ -1256,7 +1256,7 @@ fn parse_harness_meta(s: &str) -> HarnessCaseMeta {
     m
 }
 
-struct AbortOnDrop<T>(std::collections::VecDeque<tokio::task::JoinHandle<T>>);
+struct AbortOnDrop<T>(Vec<tokio::task::JoinHandle<T>>);
 
 impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
@@ -1271,12 +1271,12 @@ where
     F: std::future::Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let mut guard = AbortOnDrop(std::collections::VecDeque::with_capacity(futs.len()));
+    let mut guard = AbortOnDrop(Vec::with_capacity(futs.len()));
     for fut in futs {
-        guard.0.push_back(tokio::spawn(fut));
+        guard.0.push(tokio::spawn(fut));
     }
     let mut out = Vec::with_capacity(guard.0.len());
-    while let Some(h) = guard.0.pop_front() {
+    for h in &mut guard.0 {
         out.push(h.await.expect("task panicked"));
     }
     out
