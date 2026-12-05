@@ -173,13 +173,19 @@ impl BoxPool {
         .map_err(|_| "timed out waiting for healthy isolate box".to_string())?
     }
 
-    fn return_box(self: &Arc<Self>, box_id: u32, _dirty_reinit: bool, _quarantined: bool) {
+    fn return_box(self: &Arc<Self>, box_id: u32, dirty_reinit: bool, quarantined: bool) {
         let pool = Arc::clone(self);
         tokio::spawn(async move {
             // Always run verified `--cleanup && --init` with bounded backoff retries so
             // cancelled descendants exit cleanly and transient failures recover capacity.
+            // Give cancelled/quarantined boxes an initial teardown grace window before cleanup.
+            let delays: [u64; 3] = if dirty_reinit || quarantined {
+                [150, 400, 900]
+            } else {
+                [0, 250, 750]
+            };
             let mut last_err = String::new();
-            for delay_ms in [0u64, 250, 750] {
+            for delay_ms in delays {
                 if delay_ms > 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 }

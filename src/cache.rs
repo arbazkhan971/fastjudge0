@@ -340,7 +340,7 @@ fn fit_result_to_budget(mut res: InternalResult, max_bytes: u64) -> InternalResu
     if approx_result_bytes(&res) <= max_bytes {
         return res;
     }
-    let slice_cap = (max_bytes.saturating_sub(1536) / 3) as usize;
+    let slice_cap = (max_bytes.saturating_sub(2048) / 3) as usize;
     if let Some(ref mut out) = res.stdout {
         if out.len() > slice_cap {
             out.truncate(slice_cap);
@@ -357,13 +357,15 @@ fn fit_result_to_budget(mut res: InternalResult, max_bytes: u64) -> InternalResu
         truncate_utf8_shrink(comp, slice_cap);
     }
     let note = "Output truncated in RAM to fit TOKEN_MAX_BYTES";
-    res.message = Some(match res.message.take() {
+    let mut msg = match res.message.take() {
         Some(mut m) if !m.is_empty() => {
             truncate_utf8_shrink(&mut m, 900);
             format!("{} ({})", m, note)
         }
         _ => note.to_string(),
-    });
+    };
+    truncate_utf8_shrink(&mut msg, 1024);
+    res.message = Some(msg);
     res
 }
 
@@ -415,8 +417,9 @@ impl TokenStore {
                             [],
                         );
                         // Any IN_QUEUE row left from a crashed/restarted process (including pre-upgrade schemas) can never complete.
+                        // Match `"status":1,` or `"status":1}` explicitly so codes 10-13 (SIGABRT/NZEC/OTHER/IE) are preserved.
                         let _ = conn.execute(
-                            "DELETE FROM submissions WHERE is_pending = 1 OR instr(CAST(payload AS TEXT), '\"status\":1') > 0",
+                            "DELETE FROM submissions WHERE is_pending = 1 OR CAST(payload AS TEXT) LIKE '%\"status\":1,%' OR CAST(payload AS TEXT) LIKE '%\"status\":1}%'",
                             [],
                         );
                         Some(Arc::new(StdMutex::new(conn)))
@@ -774,11 +777,28 @@ impl TokenStore {
                 return None;
             }
             if res.status == crate::types::Judge0Status::IN_QUEUE {
-                self.pending.insert(token.to_string(), (exp, res.clone()));
+                if let Some(entry) = self.pending.get(token) {
+                    if entry.0 >= now_after {
+                        return Some(entry.1.clone());
+                    }
+                }
+                let db_del = Arc::clone(db);
+                let tok_del = token.to_string();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Ok(conn) = db_del.lock() {
+                        let _ = conn.execute(
+                            "DELETE FROM submissions WHERE token = ?1 AND (is_pending = 1 OR CAST(payload AS TEXT) LIKE '%\"status\":1,%' OR CAST(payload AS TEXT) LIKE '%\"status\":1}%')",
+                            params![tok_del],
+                        );
+                    }
+                })
+                .await;
+                return None;
             } else {
-                let b = approx_result_bytes(&res);
+                let fitted = fit_result_to_budget(res.clone(), self.max_bytes);
+                let b = approx_result_bytes(&fitted);
                 self.ensure_mem_capacity(now_after, b);
-                self.insert_mem_item(token.to_string(), exp, res.clone());
+                self.insert_mem_item(token.to_string(), exp, fitted);
             }
             return Some(res);
         }
@@ -1059,6 +1079,33 @@ mod tests {
         assert!(mem_only.pending.is_empty());
         assert!(mem_only.get("fj0-pend-79").await.is_some());
         assert!(mem_only.items.len() <= 64);
+
+        // Status codes starting with 1 (e.g., 11 = RUNTIME_NZEC) must NOT be deleted as IN_QUEUE (1) on restart!
+        let nzec_tok = TokenStore::new_token();
+        let mut nzec = loaded.clone();
+        nzec.token = nzec_tok.clone();
+        nzec.status = Judge0Status::RUNTIME_NZEC;
+        reopened2.put(nzec).await;
+        let reopened3 = TokenStore::new(60, 64, Some(db_str));
+        let nzec_loaded = reopened3
+            .get(&nzec_tok)
+            .await
+            .expect("RUNTIME_NZEC (status 11) must survive SQLite reopen");
+        assert_eq!(nzec_loaded.status, Judge0Status::RUNTIME_NZEC);
+
+        // Oversized results must be truncated strictly within TOKEN_MAX_BYTES
+        let mut huge = loaded.clone();
+        huge.stdout = Some(vec![b'a'; 1_200_000]);
+        huge.stderr = Some(vec![b'b'; 400_000]);
+        huge.compile_output = Some("c".repeat(400_000));
+        huge.message = Some("m".repeat(5_000));
+        let fitted = fit_result_to_budget(huge, 1_048_576);
+        assert!(
+            approx_result_bytes(&fitted) <= 1_048_576,
+            "fitted result byte estimate {} exceeded 1_048_576",
+            approx_result_bytes(&fitted)
+        );
+        assert!(fitted.message.as_ref().unwrap().len() <= 1024);
 
         let _ = std::fs::remove_file(&db_file);
         let _ = std::fs::remove_file(format!("{}-wal", db_str));
