@@ -152,8 +152,9 @@ impl BoxPool {
 
         let (box_id, box_dir) = {
             let mut rx = self.rx.lock().await;
-            rx.recv()
+            tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
                 .await
+                .map_err(|_| "timed out waiting for healthy isolate box".to_string())?
                 .ok_or_else(|| "isolate box pool exhausted (boxes quarantined)".to_string())?
         };
 
@@ -188,12 +189,21 @@ impl BoxPool {
                     let _ = pool.tx.send((box_id, fresh_dir)).await;
                 }
                 Err(e) => {
-                    pool.metrics.unhealthy_boxes.fetch_add(1, Ordering::Relaxed);
-                    pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
-                    error!(
-                        "reinit failed for box {}, quarantining to prevent dirty reuse: {}",
-                        box_id, e
-                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    match init_single_box(box_id, pool.use_cg).await {
+                        Ok(fresh_dir) => {
+                            pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
+                            let _ = pool.tx.send((box_id, fresh_dir)).await;
+                        }
+                        Err(_) => {
+                            pool.metrics.unhealthy_boxes.fetch_add(1, Ordering::Relaxed);
+                            pool.metrics.active_workers.fetch_sub(1, Ordering::Relaxed);
+                            error!(
+                                "reinit failed for box {}, quarantining to prevent dirty reuse: {}",
+                                box_id, e
+                            );
+                        }
+                    }
                 }
             }
         });
@@ -321,6 +331,13 @@ fn supports_syscalls_flag() -> bool {
     *SUPPORTS_SYSCALLS.get_or_init(|| isolate_help_has("--syscalls"))
 }
 
+struct IoDirGuard(PathBuf);
+impl Drop for IoDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 pub async fn run_isolate(
     opts: IsolateRunOpts<'_>,
 ) -> Result<(IsolateMeta, Vec<u8>, Vec<u8>), String> {
@@ -332,6 +349,7 @@ pub async fn run_isolate(
     // symlink, mkfifo, or overwrite stdio or meta files.
     let io_dir =
         std::env::temp_dir().join(format!("fj0-io-{}-{}", opts.box_id, uuid::Uuid::new_v4()));
+    let _io_guard = IoDirGuard(io_dir.clone());
     tokio::fs::create_dir_all(&io_dir)
         .await
         .map_err(|e| format!("create host io dir: {}", e))?;
@@ -357,6 +375,7 @@ pub async fn run_isolate(
     };
 
     let mut cmd = Command::new("isolate");
+    cmd.kill_on_drop(true);
     if opts.use_cg {
         cmd.arg("--cg");
     }

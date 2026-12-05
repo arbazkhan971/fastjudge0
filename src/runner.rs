@@ -391,24 +391,51 @@ impl Engine {
             let _ = fs::set_permissions(&src_path, fs::Permissions::from_mode(0o644));
         }
 
-        // Snapshot pre-existing input filenames so static top-level attachments (e.g. helper.h)
-        // are not republished into CompileCache, while preserving compiler-owned outputs.
-        let is_compiler_output = |kind: NativeKind, name: &str| -> bool {
-            matches!(name, "a.out" | "main" | "script.js")
-                || (kind == NativeKind::Java && name.ends_with(".class"))
-        };
-        let mut staged_inputs: Vec<String> = Vec::new();
-        if !spec.source_file.is_empty() && !is_compiler_output(spec.kind, spec.source_file) {
-            staged_inputs.push(spec.source_file.to_string());
-        }
-        if let Ok(rd) = fs::read_dir(box_dir) {
+        // Recursively snapshot pre-existing input relative paths so static attachments
+        // (e.g. helper.h, pkg/Helper.java) are not republished, while preserving nested
+        // compiler outputs (e.g. pkg/Helper.class, lib/helper.js, a.out, main).
+        fn collect_staged_inputs(
+            dir: &std::path::Path,
+            rel_prefix: &str,
+            kind: NativeKind,
+            out: &mut Vec<String>,
+        ) {
+            let Ok(rd) = fs::read_dir(dir) else { return };
             for ent in rd.flatten() {
-                let n = ent.file_name().to_string_lossy().into_owned();
-                if !is_compiler_output(spec.kind, &n) && !staged_inputs.contains(&n) {
-                    staged_inputs.push(n);
+                let path = ent.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                let name = ent.file_name().to_string_lossy().into_owned();
+                let rel = if rel_prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}/{}", rel_prefix, name)
+                };
+                if meta.file_type().is_dir() {
+                    collect_staged_inputs(&path, &rel, kind, out);
+                    continue;
+                }
+                if meta.file_type().is_file() {
+                    let is_comp_out = matches!(rel.as_str(), "a.out" | "main" | "script.js")
+                        || (kind == NativeKind::Java && rel.ends_with(".class"))
+                        || (kind == NativeKind::TypeScript && rel.ends_with(".js"));
+                    if !is_comp_out && !out.contains(&rel) {
+                        out.push(rel);
+                    }
                 }
             }
         }
+        let mut staged_inputs: Vec<String> = Vec::new();
+        if !spec.source_file.is_empty()
+            && !matches!(spec.source_file, "a.out" | "main" | "script.js")
+        {
+            staged_inputs.push(spec.source_file.to_string());
+        }
+        collect_staged_inputs(box_dir, "", spec.kind, &mut staged_inputs);
 
         let tc = toolchains();
         let owned_argv: Vec<String> = match spec.kind {
@@ -1229,15 +1256,26 @@ fn parse_harness_meta(s: &str) -> HarnessCaseMeta {
     m
 }
 
+struct AbortOnDrop<T>(Vec<tokio::task::JoinHandle<T>>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            h.abort();
+        }
+    }
+}
+
 async fn futures_join_all<F>(futs: Vec<F>) -> Vec<F::Output>
 where
     F: std::future::Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let mut handles = Vec::with_capacity(futs.len());
+    let mut guard = AbortOnDrop(Vec::with_capacity(futs.len()));
     for fut in futs {
-        handles.push(tokio::spawn(fut));
+        guard.0.push(tokio::spawn(fut));
     }
+    let handles = std::mem::take(&mut guard.0);
     let mut out = Vec::with_capacity(handles.len());
     for h in handles {
         out.push(h.await.expect("task panicked"));

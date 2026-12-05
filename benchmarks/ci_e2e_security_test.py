@@ -294,6 +294,16 @@ def run_all():
         }, timeout=20.0)
         assert st_h == 201 and res_h["status"]["id"] == 3, f"C++ top-level helper.h run {run_no} failed: {res_h}"
 
+    # Compiled Java (62) with nested package pkg/Helper.java (tests recursive compiled artifact copy)
+    st_jp, res_jp = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 62,
+        "source_code": "import pkg.Helper;\npublic class Main { public static void main(String[] a) { System.out.println(Helper.val()); } }\n",
+        "files": [{"path": "pkg/Helper.java", "content": "package pkg;\npublic class Helper { public static int val() { return 42; } }\n"}],
+        "expected_output": "42\n",
+        "memory_limit": 512000,
+    }, timeout=30.0)
+    assert st_jp == 201 and res_jp["status"]["id"] == 3, f"Java nested pkg/Helper failed: {res_jp}"
+
     # L. SSRF callback_url blocked
     st_ssrf, _ = req("POST", "/submissions?base64_encoded=false", {
         "language_id": 71,

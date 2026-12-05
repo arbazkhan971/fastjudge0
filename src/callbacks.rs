@@ -32,6 +32,9 @@ fn is_disallowed_ip(ip: IpAddr) -> bool {
                 );
                 return is_disallowed_ip(IpAddr::V4(compat));
             }
+            if seg[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] || seg[..3] == [0x0064, 0xff9b, 1] {
+                return true; // 64:ff9b::/96 & 64:ff9b:1::/48 NAT64
+            }
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
@@ -79,10 +82,14 @@ async fn resolve_and_validate_addr(url: &Url, allow_private: bool) -> Result<Soc
         return Ok(SocketAddr::new(ip, port));
     }
 
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| format!("callback DNS lookup failed for '{}': {}", host, e))?
-        .collect();
+    let addrs: Vec<SocketAddr> = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| format!("callback DNS lookup timed out for '{}'", host))?
+    .map_err(|e| format!("callback DNS lookup failed for '{}': {}", host, e))?
+    .collect();
     if addrs.is_empty() {
         return Err(format!(
             "callback DNS lookup returned no addresses for '{}'",

@@ -167,16 +167,46 @@ impl CompileCache {
     }
 }
 
-/// Safely copy only non-symlink regular files from `src` to `dst`, enforcing a
-/// per-file byte limit so attacker symlinks/FIFOs cannot sneak host secrets.
+/// Recursively and safely copy only non-symlink regular files from `src` to `dst`,
+/// enforcing a cumulative byte limit, entry count cap, and recursion depth cap so
+/// nested compiler outputs (e.g. Java `pkg/Helper.class`, TS `lib/helper.js`) survive
+/// while symlinks/FIFOs cannot sneak host secrets.
 pub fn copy_dir_regular_files_safe(
     src: &Path,
     dst: &Path,
-    max_file_bytes: u64,
-    exclude_names: &[&str],
+    max_total_bytes: u64,
+    exclude_rel_paths: &[&str],
 ) -> Result<u64, String> {
     let mut total_bytes: u64 = 0;
-    let entries = std::fs::read_dir(src).map_err(|e| format!("read dir: {}", e))?;
+    let mut file_count: usize = 0;
+    copy_dir_rec(
+        src,
+        dst,
+        "",
+        0,
+        max_total_bytes,
+        exclude_rel_paths,
+        &mut total_bytes,
+        &mut file_count,
+    )?;
+    Ok(total_bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_dir_rec(
+    src_dir: &Path,
+    dst_dir: &Path,
+    rel_prefix: &str,
+    depth: usize,
+    max_total_bytes: u64,
+    exclude_rel_paths: &[&str],
+    total_bytes: &mut u64,
+    file_count: &mut usize,
+) -> Result<(), String> {
+    if depth > 8 {
+        return Err("compiled artifact directory nesting exceeds max depth 8".to_string());
+    }
+    let entries = std::fs::read_dir(src_dir).map_err(|e| format!("read dir: {}", e))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("dir entry: {}", e))?;
         let path = entry.path();
@@ -184,58 +214,97 @@ pub fn copy_dir_regular_files_safe(
             Ok(m) => m,
             Err(_) => continue,
         };
-        if !meta.file_type().is_file() {
+        if meta.file_type().is_symlink() {
             continue;
         }
         let fname = entry.file_name();
         let name = fname.to_string_lossy();
-        if exclude_names.iter().any(|&ex| ex == name.as_ref()) {
+        let rel_path = if rel_prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}/{}", rel_prefix, name)
+        };
+        if exclude_rel_paths.iter().any(|&ex| ex == rel_path) {
             continue;
         }
-        if meta.len() > max_file_bytes {
-            return Err(format!("artifact '{}' exceeds byte cap", name));
+        let dst_path = dst_dir.join(&fname);
+        if meta.file_type().is_dir() {
+            if let Ok(dm) = std::fs::symlink_metadata(&dst_path) {
+                if dm.file_type().is_symlink() || !dm.file_type().is_dir() {
+                    return Err(format!("refusing to traverse non-directory '{}'", rel_path));
+                }
+            } else {
+                std::fs::create_dir(&dst_path)
+                    .map_err(|e| format!("create dir '{}': {}", rel_path, e))?;
+                let _ = std::fs::set_permissions(
+                    &dst_path,
+                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                );
+            }
+            copy_dir_rec(
+                &path,
+                &dst_path,
+                &rel_path,
+                depth + 1,
+                max_total_bytes,
+                exclude_rel_paths,
+                total_bytes,
+                file_count,
+            )?;
+            continue;
+        }
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        *file_count += 1;
+        if *file_count > 512 {
+            return Err("compiled artifact file count exceeds 512 limit".to_string());
+        }
+        let rem = max_total_bytes.saturating_sub(*total_bytes);
+        if meta.len() > rem {
+            return Err(format!("artifact '{}' exceeds byte cap", rel_path));
         }
 
         let mut src_f = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&path)
-            .map_err(|e| format!("open '{}': {}", name, e))?;
+            .map_err(|e| format!("open '{}': {}", rel_path, e))?;
         let fmeta = src_f
             .metadata()
-            .map_err(|e| format!("stat '{}': {}", name, e))?;
+            .map_err(|e| format!("stat '{}': {}", rel_path, e))?;
         if !fmeta.file_type().is_file() {
             continue;
         }
 
         let mut buf = Vec::with_capacity((fmeta.len() as usize).min(65536));
         (&mut src_f)
-            .take(max_file_bytes + 1)
+            .take(rem + 1)
             .read_to_end(&mut buf)
-            .map_err(|e| format!("read '{}': {}", name, e))?;
-        if (buf.len() as u64) > max_file_bytes {
-            return Err(format!("artifact '{}' exceeds byte cap", name));
+            .map_err(|e| format!("read '{}': {}", rel_path, e))?;
+        if (buf.len() as u64) > rem {
+            return Err(format!("artifact '{}' exceeds byte cap", rel_path));
         }
 
-        let dst_path = dst.join(&fname);
         if let Ok(dst_meta) = std::fs::symlink_metadata(&dst_path) {
             if dst_meta.file_type().is_symlink() || !dst_meta.file_type().is_file() {
-                return Err(format!("refusing to overwrite non-regular '{}'", name));
+                return Err(format!("refusing to overwrite non-regular '{}'", rel_path));
             }
-            std::fs::remove_file(&dst_path).map_err(|e| format!("replace '{}': {}", name, e))?;
+            std::fs::remove_file(&dst_path)
+                .map_err(|e| format!("replace '{}': {}", rel_path, e))?;
         }
         let mut dst_f = OpenOptions::new()
             .write(true)
             .create_new(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&dst_path)
-            .map_err(|e| format!("create '{}': {}", name, e))?;
+            .map_err(|e| format!("create '{}': {}", rel_path, e))?;
         dst_f
             .write_all(&buf)
-            .map_err(|e| format!("write '{}': {}", name, e))?;
-        total_bytes += buf.len() as u64;
+            .map_err(|e| format!("write '{}': {}", rel_path, e))?;
+        *total_bytes += buf.len() as u64;
     }
-    Ok(total_bytes)
+    Ok(())
 }
 
 fn unix_now_secs() -> i64 {
@@ -245,10 +314,20 @@ fn unix_now_secs() -> i64 {
         .as_secs() as i64
 }
 
+fn approx_result_bytes(res: &InternalResult) -> u64 {
+    let out = res.stdout.as_ref().map_or(0, |b| b.len());
+    let err = res.stderr.as_ref().map_or(0, |b| b.len());
+    let comp = res.compile_output.as_ref().map_or(0, |s| s.len());
+    let msg = res.message.as_ref().map_or(0, |s| s.len());
+    (out + err + comp + msg + 256) as u64
+}
+
 pub struct TokenStore {
     ttl: Duration,
     max_entries: usize,
-    items: DashMap<String, (i64, InternalResult)>,
+    max_bytes: u64,
+    current_bytes: AtomicU64,
+    items: DashMap<String, (i64, u64, InternalResult)>,
     pending: DashMap<String, (i64, InternalResult)>,
     op_mu: Arc<tokio::sync::Mutex<()>>,
     db: Option<Arc<StdMutex<Connection>>>,
@@ -256,6 +335,11 @@ pub struct TokenStore {
 
 impl TokenStore {
     pub fn new(ttl_secs: u64, max_entries: usize, db_path: Option<&str>) -> Self {
+        let max_bytes = std::env::var("TOKEN_MAX_BYTES")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&b| b >= 1024 * 1024)
+            .unwrap_or(256 * 1024 * 1024);
         let db = db_path.and_then(|p| {
             let path = Path::new(p);
             if let Some(parent) = path.parent() {
@@ -292,6 +376,8 @@ impl TokenStore {
         Self {
             ttl: Duration::from_secs(ttl_secs.max(30)),
             max_entries: max_entries.max(64),
+            max_bytes,
+            current_bytes: AtomicU64::new(0),
             items: DashMap::new(),
             pending: DashMap::new(),
             op_mu: Arc::new(tokio::sync::Mutex::new(())),
@@ -303,38 +389,76 @@ impl TokenStore {
         format!("fj0-{}", Uuid::new_v4())
     }
 
+    fn insert_mem_item(&self, token: String, exp: i64, res: InternalResult) {
+        let bytes = approx_result_bytes(&res);
+        if let Some(old) = self.items.insert(token, (exp, bytes, res)) {
+            self.current_bytes.fetch_sub(old.1, Ordering::Relaxed);
+        }
+        self.current_bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    fn remove_mem_item(&self, token: &str) -> bool {
+        if let Some((_, removed)) = self.items.remove(token) {
+            self.current_bytes.fetch_sub(removed.1, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
     fn sweep_mem_expired(&self, now: i64) -> usize {
+        let mut expired_keys = Vec::new();
+        for entry in self.items.iter() {
+            if entry.value().0 < now {
+                expired_keys.push(entry.key().clone());
+            }
+        }
         let mut removed = 0usize;
-        self.items.retain(|_, (exp, _)| {
-            let keep = *exp >= now;
-            if !keep {
+        for k in expired_keys {
+            if self.remove_mem_item(&k) {
                 removed += 1;
             }
-            keep
-        });
+        }
         self.pending.retain(|_, (exp, _)| *exp >= now);
         removed
     }
 
-    fn ensure_mem_capacity(&self, now: i64) {
-        if self.items.len() >= self.max_entries {
+    fn ensure_mem_capacity(&self, now: i64, incoming_bytes: u64) {
+        if self.items.len() >= self.max_entries
+            || self
+                .current_bytes
+                .load(Ordering::Relaxed)
+                .saturating_add(incoming_bytes)
+                > self.max_bytes
+        {
             self.sweep_mem_expired(now);
-            if self.items.len() >= self.max_entries {
+            while !self.items.is_empty()
+                && (self.items.len() >= self.max_entries
+                    || self
+                        .current_bytes
+                        .load(Ordering::Relaxed)
+                        .saturating_add(incoming_bytes)
+                        > self.max_bytes)
+            {
                 let first_key = { self.items.iter().next().map(|e| e.key().clone()) };
                 if let Some(k) = first_key {
-                    self.items.remove(&k);
+                    self.remove_mem_item(&k);
+                } else {
+                    break;
                 }
             }
         }
     }
 
+    /// Persist a pending `wait=false` receipt strictly (returning Err so caller emits 503 if DB fails).
     pub async fn put_checked(&self, result: InternalResult) -> Result<(), String> {
         let _guard = self.op_mu.lock().await;
         let now = unix_now_secs();
         let exp = now + self.ttl.as_secs() as i64;
+        let incoming_bytes = approx_result_bytes(&result);
         let is_pending = result.status == crate::types::Judge0Status::IN_QUEUE;
         if !is_pending {
-            self.ensure_mem_capacity(now);
+            self.ensure_mem_capacity(now, incoming_bytes);
         }
 
         if let Some(db) = &self.db {
@@ -371,15 +495,52 @@ impl TokenStore {
             self.pending.insert(result.token.clone(), (exp, result));
         } else {
             let tok = result.token.clone();
-            self.items.insert(tok.clone(), (exp, result));
+            self.insert_mem_item(tok.clone(), exp, result);
             self.pending.remove(&tok);
         }
         Ok(())
     }
 
+    /// Store a submission result, always preserving it in RAM even if best-effort SQLite fails.
     pub async fn put(&self, result: InternalResult) {
-        if let Err(e) = self.put_checked(result).await {
-            warn!("{}", e);
+        let _guard = self.op_mu.lock().await;
+        let now = unix_now_secs();
+        let exp = now + self.ttl.as_secs() as i64;
+        let is_pending = result.status == crate::types::Judge0Status::IN_QUEUE;
+        let incoming_bytes = approx_result_bytes(&result);
+
+        if is_pending {
+            self.pending
+                .insert(result.token.clone(), (exp, result.clone()));
+        } else {
+            self.ensure_mem_capacity(now, incoming_bytes);
+            self.insert_mem_item(result.token.clone(), exp, result.clone());
+            self.pending.remove(&result.token);
+        }
+
+        if let Some(db) = &self.db {
+            let db_c = Arc::clone(db);
+            let res_c = result;
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(payload) = serde_json::to_vec(&res_c) {
+                    for (i, delay_ms) in [0u64, 15, 50].iter().enumerate() {
+                        if *delay_ms > 0 {
+                            std::thread::sleep(Duration::from_millis(*delay_ms));
+                        }
+                        let Ok(conn) = db_c.lock() else {
+                            return;
+                        };
+                        match conn.execute(
+                            "INSERT OR REPLACE INTO submissions (token, payload, expires_at) VALUES (?1, ?2, ?3)",
+                            params![res_c.token, payload, exp],
+                        ) {
+                            Ok(_) => return,
+                            Err(e) => warn!("SQLite TokenStore put attempt {} error: {}", i + 1, e),
+                        }
+                    }
+                }
+            })
+            .await;
         }
     }
 
@@ -390,6 +551,7 @@ impl TokenStore {
         let now = unix_now_secs();
         let exp = now + self.ttl.as_secs() as i64;
         let tok = result.token.clone();
+        let incoming_bytes = approx_result_bytes(&result);
 
         let was_in_mem = self.pending.contains_key(&tok) || self.items.contains_key(&tok);
         let exists = if let Some(db) = &self.db {
@@ -399,7 +561,7 @@ impl TokenStore {
                 let Ok(payload) = serde_json::to_vec(&res_c) else {
                     return was_in_mem;
                 };
-                for (i, delay_ms) in [0u64, 15, 50].iter().enumerate() {
+                for (i, delay_ms) in [0u64, 15, 40, 100].iter().enumerate() {
                     if *delay_ms > 0 {
                         std::thread::sleep(Duration::from_millis(*delay_ms));
                     }
@@ -420,6 +582,13 @@ impl TokenStore {
                         }
                     }
                 }
+                // Best-effort clear stale IN_QUEUE row if all retries failed so restarts don't revert
+                if let Ok(conn) = db_c.lock() {
+                    let _ = conn.execute(
+                        "DELETE FROM submissions WHERE token = ?1",
+                        params![res_c.token],
+                    );
+                }
                 was_in_mem
             })
             .await
@@ -429,8 +598,8 @@ impl TokenStore {
         };
 
         if exists {
-            self.ensure_mem_capacity(now);
-            self.items.insert(tok.clone(), (exp, result));
+            self.ensure_mem_capacity(now, incoming_bytes);
+            self.insert_mem_item(tok.clone(), exp, result);
         }
         self.pending.remove(&tok);
     }
@@ -440,9 +609,9 @@ impl TokenStore {
         if let Some(entry) = self.items.get(token) {
             if entry.0 < now {
                 drop(entry);
-                self.items.remove(token);
+                self.remove_mem_item(token);
             } else {
-                return Some(entry.1.clone());
+                return Some(entry.2.clone());
             }
         }
         if let Some(entry) = self.pending.get(token) {
@@ -453,11 +622,17 @@ impl TokenStore {
                 return Some(entry.1.clone());
             }
         }
+        // Re-check items once more in case complete_pending handed off between the two checks.
+        if let Some(entry) = self.items.get(token) {
+            if entry.0 >= now {
+                return Some(entry.2.clone());
+            }
+        }
         let db = self.db.as_ref()?;
         let _guard = self.op_mu.lock().await;
         if let Some(entry) = self.items.get(token) {
             if entry.0 >= now {
-                return Some(entry.1.clone());
+                return Some(entry.2.clone());
             }
         }
         if let Some(entry) = self.pending.get(token) {
@@ -495,8 +670,9 @@ impl TokenStore {
             if res.status == crate::types::Judge0Status::IN_QUEUE {
                 self.pending.insert(token.to_string(), (exp, res.clone()));
             } else {
-                self.ensure_mem_capacity(now_after);
-                self.items.insert(token.to_string(), (exp, res.clone()));
+                let b = approx_result_bytes(&res);
+                self.ensure_mem_capacity(now_after, b);
+                self.insert_mem_item(token.to_string(), exp, res.clone());
             }
             return Some(res);
         }
@@ -523,7 +699,7 @@ impl TokenStore {
             false
         };
         let pend_deleted = self.pending.remove(token).is_some();
-        let mem_deleted = self.items.remove(token).is_some();
+        let mem_deleted = self.remove_mem_item(token);
         Ok(mem_deleted || pend_deleted || db_deleted)
     }
 

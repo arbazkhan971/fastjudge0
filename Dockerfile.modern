@@ -2,11 +2,11 @@ FROM rust:alpine AS builder
 RUN apk add --no-cache musl-dev gcc
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
+RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -rf src
 COPY llms.txt llms-full.txt openapi.yaml ./
 COPY .well-known ./.well-known
 COPY src ./src
-RUN touch src/main.rs && cargo build --release
+RUN touch src/main.rs && cargo build --release --locked
 
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive

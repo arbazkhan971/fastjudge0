@@ -136,7 +136,7 @@ async fn serve_ui() -> impl IntoResponse {
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+                "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             ),
             (header::X_FRAME_OPTIONS, "DENY"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -1194,14 +1194,14 @@ async fn proxy_single_wait_val(
     let resp = req.send().await.map_err(|e| {
         (
             StatusCode::BAD_GATEWAY,
-            serde_json::json!({"error": e.to_string()}),
+            serde_json::json!({"error": e.without_url().to_string()}),
         )
     })?;
     let st = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let val = resp.json::<serde_json::Value>().await.map_err(|e| {
         (
             StatusCode::BAD_GATEWAY,
-            serde_json::json!({"error": e.to_string()}),
+            serde_json::json!({"error": e.without_url().to_string()}),
         )
     })?;
     if !st.is_success() {
@@ -1295,14 +1295,14 @@ async fn proxy_single_submit(
                 }
                 Err(e) => (
                     StatusCode::BAD_GATEWAY,
-                    Json(serde_json::json!({"error": e.to_string()})),
+                    Json(serde_json::json!({"error": e.without_url().to_string()})),
                 )
                     .into_response(),
             }
         }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({"error": e.to_string()})),
+            Json(serde_json::json!({"error": e.without_url().to_string()})),
         )
             .into_response(),
     }
@@ -1659,16 +1659,18 @@ mod tests {
         let (base, _) = spawn_test_server("secret123", "", 10, 100).await;
         let client = reqwest::Client::new();
 
-        // Non-local Origin rejected with 403
-        let bad_origin = client
-            .post(format!("{}/mcp", base))
-            .header("X-Auth-Token", "secret123")
-            .header("Origin", "https://evil.example.com")
-            .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(bad_origin.status(), 403);
+        // Non-local and spoofed-prefix Origin rejected with 403
+        for bad_orig in ["https://evil.example.com", "http://localhost.evil.com"] {
+            let bad_origin = client
+                .post(format!("{}/mcp", base))
+                .header("X-Auth-Token", "secret123")
+                .header("Origin", bad_orig)
+                .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad_origin.status(), 403);
+        }
 
         // Localhost Origin + MCP 2025-03-26 handshake
         let init: serde_json::Value = client
@@ -1693,7 +1695,11 @@ mod tests {
             .get("content-security-policy")
             .and_then(|v| v.to_str().ok())
             .unwrap();
-        assert!(csp.contains("script-src 'self'") && !csp.contains("unsafe-inline' ; script"));
+        assert!(
+            csp.contains("script-src 'self'")
+                && !csp.contains("script-src 'unsafe-inline'")
+                && csp.contains("base-uri 'none'")
+        );
         assert_eq!(
             ui.headers()
                 .get("x-frame-options")
