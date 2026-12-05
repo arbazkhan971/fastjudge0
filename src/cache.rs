@@ -317,7 +317,13 @@ impl TokenStore {
         if self.items.len() >= self.max_entries {
             self.sweep_mem_expired(now);
             if self.items.len() >= self.max_entries {
-                let first_key = { self.items.iter().next().map(|e| e.key().clone()) };
+                let first_key = {
+                    self.items
+                        .iter()
+                        .find(|e| e.value().1.status != crate::types::Judge0Status::IN_QUEUE)
+                        .or_else(|| self.items.iter().next())
+                        .map(|e| e.key().clone())
+                };
                 if let Some(k) = first_key {
                     self.items.remove(&k);
                 }

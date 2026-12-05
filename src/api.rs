@@ -1069,7 +1069,7 @@ fn spawn_proxied_callback_tracker(
             return;
         };
         url.query_pairs_mut().append_pair("base64_encoded", "true");
-        for _ in 0..150 {
+        for attempt in 0..340u32 {
             let mut req = engine.http.get(url.clone());
             if let Some(ref hv) = auth_header_val {
                 req = req.header(&engine.cfg.authn_header, hv);
@@ -1096,7 +1096,8 @@ fn spawn_proxied_callback_tracker(
                     return;
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let sleep_ms = if attempt < 40 { 250 } else { 1000 };
+            tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
         }
     });
 }
@@ -1161,13 +1162,21 @@ async fn proxy_single_wait_val(
         pairs.append_pair("wait", "true");
         if let Some(f) = fields {
             let trimmed = f.trim();
-            if !trimmed.is_empty() && trimmed != "*" {
-                let has_status = trimmed.split(',').any(|p| p.trim() == "status");
-                if has_status {
-                    pairs.append_pair("fields", trimmed);
-                } else {
-                    pairs.append_pair("fields", &format!("{},status", trimmed));
+            if trimmed == "*" {
+                pairs.append_pair("fields", "*");
+            } else if !trimmed.is_empty() {
+                let mut parts: Vec<&str> = trimmed
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !parts.contains(&"status") {
+                    parts.push("status");
                 }
+                if local_cb.is_some() && !parts.contains(&"token") {
+                    parts.push("token");
+                }
+                pairs.append_pair("fields", &parts.join(","));
             }
         }
     }
@@ -1198,13 +1207,6 @@ async fn proxy_single_wait_val(
                 tok.to_string(),
                 cb_url,
                 headers.get(&engine.cfg.authn_header).cloned(),
-            );
-        } else {
-            spawn_callback_delivery(
-                engine.http.clone(),
-                cb_url,
-                val.clone(),
-                engine.cfg.allow_private_callbacks,
             );
         }
     }
