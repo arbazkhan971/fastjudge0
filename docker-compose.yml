@@ -14,10 +14,14 @@ services:
       BOX_ID_START: "900"
       CACHE_DIR: "/dev/shm/fastjudge0-cache"
       CACHE_MAX_ENTRIES: "2048"
-      BATCH_HARNESS_ENABLED: "true"
+      BATCH_HARNESS_ENABLED: "false"
       TOKEN_TTL_SECS: "900"
       MAX_QUEUE_SIZE: "2000"
+      MAX_BATCH_SIZE: "100"
+      ISOLATE_CGROUP_MODE: "auto"
       # Optional: set AUTHN_TOKEN to require X-Auth-Token / ?authn_token=
       AUTHN_TOKEN: "${AUTHN_TOKEN:-}"
-      # Optional: proxy rare languages (Go, Rust, PHP, etc.) to an upstream Judge0 server
+      # Optional: set AUTHZ_TOKEN to authorize DELETE /submissions/:token
+      AUTHZ_TOKEN: "${AUTHZ_TOKEN:-}"
+      # Optional: proxy rare languages (Kotlin, Ruby, C#, Swift, etc.) to an upstream Judge0 server
       UPSTREAM_JUDGE0_URL: "${UPSTREAM_JUDGE0_URL:-}"

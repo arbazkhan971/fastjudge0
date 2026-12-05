@@ -31,7 +31,7 @@ export interface SubmissionRequest {
 
 export interface SubmissionResult {
   token: string;
-  language_id: number;
+  language_id?: number;
   status: { id: number; description: string };
   stdout: string | null;
   stderr: string | null;
@@ -41,12 +41,18 @@ export interface SubmissionResult {
   wall_time: string | null;
   memory: number | null;
   exit_code: number | null;
+  exit_signal?: number | null;
 }
 
 export interface TestCase {
   stdin?: string;
   expected_output?: string;
 }
+
+const isTerminal = (r: Partial<SubmissionResult> | undefined): boolean =>
+  typeof r?.status?.id === "number" && r.status.id >= 3;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class FastJudge0Client {
   private readonly baseUrl: string;
@@ -106,11 +112,18 @@ export class FastJudge0Client {
     });
   }
 
-  executeBatch(submissions: SubmissionRequest[], wait = true): Promise<SubmissionResult[]> {
+  executeBatch(
+    submissions: SubmissionRequest[],
+    wait = true,
+    stopOnFirstFailure = false,
+  ): Promise<SubmissionResult[]> {
     return this.request(`/submissions/batch?base64_encoded=false&wait=${wait}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ submissions }),
+      body: JSON.stringify({
+        submissions,
+        ...(stopOnFirstFailure ? { stop_on_first_failure: true } : {}),
+      }),
     });
   }
 
@@ -119,7 +132,12 @@ export class FastJudge0Client {
     language_id: number,
     testCases: TestCase[],
     limits?: Pick<SubmissionRequest, "cpu_time_limit" | "wall_time_limit" | "memory_limit">,
+    pollTimeoutMs = 60_000,
+    stopOnFirstFailure = false,
   ): Promise<{ passed: number; total: number; allPassed: boolean; results: SubmissionResult[] }> {
+    if (testCases.length === 0) {
+      return { passed: 0, total: 0, allPassed: false, results: [] };
+    }
     const submissions: SubmissionRequest[] = testCases.map((tc) => ({
       language_id,
       source_code,
@@ -127,8 +145,42 @@ export class FastJudge0Client {
       ...(tc.expected_output !== undefined ? { expected_output: tc.expected_output } : {}),
       ...limits,
     }));
-    const results = await this.executeBatch(submissions, true);
+    const raw = await this.executeBatch(submissions, true, stopOnFirstFailure);
+    let results = raw;
+
+    if (raw.length !== submissions.length || !raw.every(isTerminal)) {
+      const tokens = raw.map((r) => r.token).filter(Boolean);
+      if (tokens.length !== submissions.length) {
+        throw new Error(`Expected ${submissions.length} results/tokens, got ${raw.length}`);
+      }
+      const byTok = new Map<string, SubmissionResult>();
+      for (const r of raw) {
+        if (r.token) byTok.set(r.token, r);
+      }
+      const deadline = Date.now() + pollTimeoutMs;
+      let delay = 100;
+      while (Date.now() < deadline) {
+        const pending = tokens.filter((t) => !isTerminal(byTok.get(t)));
+        if (pending.length === 0) break;
+        const poll = await this.request<{ submissions: SubmissionResult[] }>(
+          `/submissions/batch?tokens=${encodeURIComponent(pending.join(","))}&base64_encoded=false`,
+        );
+        for (const row of poll.submissions ?? []) {
+          if (row?.token) byTok.set(row.token, row);
+        }
+        if (tokens.every((t) => isTerminal(byTok.get(t)))) break;
+        await sleep(delay);
+        delay = Math.min(500, Math.round(delay * 1.5));
+      }
+      results = tokens.map((t) => byTok.get(t)!);
+    }
+
     const passed = results.filter((r) => r.status?.id === 3).length;
-    return { passed, total: results.length, allPassed: passed === results.length, results };
+    return {
+      passed,
+      total: submissions.length,
+      allPassed: results.length === submissions.length && passed === submissions.length,
+      results,
+    };
   }
 }

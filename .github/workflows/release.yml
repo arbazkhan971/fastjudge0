@@ -5,7 +5,33 @@ on:
     tags: ["v*"]
 
 jobs:
+  ci-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: docker build -f Dockerfile.modern -t fastjudge0:modern .
+      - name: Live E2E & Adversarial Security Gate
+        run: |
+          set -euo pipefail
+          docker run -d --name fj0-rel \
+            --privileged --shm-size=2g \
+            -p 2358:2358 \
+            -e WORKERS=2 \
+            -e AUTHN_TOKEN=ci-secret \
+            -e AUTHZ_TOKEN=ci-admin \
+            fastjudge0:modern
+          trap 'docker logs fj0-rel || true; docker rm -f fj0-rel || true' EXIT
+          python3 benchmarks/ci_e2e_security_test.py
+
   ghcr:
+    needs: ci-gate
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -23,10 +49,19 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          file: Dockerfile
           push: true
           tags: |
             ghcr.io/arbazkhan971/fastjudge0:${{ steps.ver.outputs.version }}
             ghcr.io/arbazkhan971/fastjudge0:latest
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.modern
+          push: true
+          tags: |
+            ghcr.io/arbazkhan971/fastjudge0:${{ steps.ver.outputs.version }}-modern
+            ghcr.io/arbazkhan971/fastjudge0:modern
 
   mcp-registry:
     needs: ghcr
@@ -36,14 +71,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Install mcp-publisher
+      - name: Install pinned mcp-publisher (v1.8.21)
         run: |
           set -euo pipefail
-          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
-          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
           curl --fail --location --silent --show-error \
-            "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_${os}_${arch}.tar.gz" \
-            | tar -xz mcp-publisher
+            -o mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz"
+          echo "ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59  mcp-publisher.tar.gz" | sha256sum -c -
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
           chmod +x mcp-publisher
       - name: Validate & Publish server.json to Official MCP Registry
         run: |

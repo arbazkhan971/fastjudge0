@@ -1,8 +1,9 @@
+use crate::api::InFlightGuard;
 use crate::languages::lookup_native_language;
 use crate::runner::Engine;
 use crate::types::{InternalResult, SubmissionRequest};
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
-const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
 #[derive(Deserialize)]
 pub struct JsonRpcRequest {
@@ -39,11 +40,21 @@ struct JsonRpcError {
     message: String,
 }
 
+fn is_allowed_origin(origin: &str) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    lower.starts_with("http://localhost")
+        || lower.starts_with("https://localhost")
+        || lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("https://127.0.0.1")
+        || lower.starts_with("http://[::1]")
+        || lower.starts_with("https://[::1]")
+}
+
 pub fn mcp_tools_json() -> serde_json::Value {
     serde_json::json!([
         {
             "name": "execute_code",
-            "description": "Execute untrusted code inside a FastJudge0 Linux isolate --cg sandbox. Native fast language_id values: 46=Bash, 50=C, 54=C++, 60=Go, 62=Java13, 63=NodeJS, 68=PHP, 71=Python3, 73=Rust, 74=TypeScript, 82=SQLite.",
+            "description": "Execute untrusted code inside a FastJudge0 Linux isolate sandbox. Native fast language_id values: 46=Bash, 50=C, 54=C++, 60=Go, 62=Java13, 63=NodeJS, 68=PHP, 71=Python3, 73=Rust, 74=TypeScript, 82=SQLite.",
             "inputSchema": {
                 "type": "object",
                 "required": ["language_id", "source_code"],
@@ -60,7 +71,7 @@ pub fn mcp_tools_json() -> serde_json::Value {
         },
         {
             "name": "execute_test_suite",
-            "description": "Compile once and execute multiple stdin/expected_output test cases against the same program inside one isolated batch, returning per-case verdicts and pass summary.",
+            "description": "Compile once and execute multiple stdin/expected_output test cases against the same program inside isolated boxes, returning per-case verdicts and pass summary.",
             "inputSchema": {
                 "type": "object",
                 "required": ["language_id", "source_code", "cases"],
@@ -78,7 +89,8 @@ pub fn mcp_tools_json() -> serde_json::Value {
                         }
                     },
                     "cpu_time_limit": {"type": "number", "default": 5.0},
-                    "wall_time_limit": {"type": "number", "default": 10.0}
+                    "wall_time_limit": {"type": "number", "default": 10.0},
+                    "stop_on_first_failure": {"type": "boolean", "default": false}
                 }
             }
         }
@@ -87,11 +99,23 @@ pub fn mcp_tools_json() -> serde_json::Value {
 
 pub async fn handle_mcp_http(
     State(engine): State<Arc<Engine>>,
+    headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
 ) -> Response {
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if !is_allowed_origin(origin) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(
+                    serde_json::json!({"error": "Forbidden Origin header for MCP Streamable HTTP"}),
+                ),
+            )
+                .into_response();
+        }
+    }
+
     let _ = req.jsonrpc.as_deref();
     let Some(req_id) = req.id else {
-        // JSON-RPC notifications (e.g. notifications/initialized) carry no id.
         return StatusCode::ACCEPTED.into_response();
     };
 
@@ -178,9 +202,12 @@ async fn call_tool(
     name: &str,
     args: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    if engine.metrics.in_flight_batches.load(Ordering::Relaxed) >= engine.cfg.max_queue_size {
-        return Err("queue is full (backpressure)".to_string());
-    }
+    let permit = engine
+        .admission_sem
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| "queue is full (backpressure)".to_string())?;
+    let _guard = InFlightGuard::new(Arc::clone(&engine.metrics), permit);
 
     let lang_id = args
         .get("language_id")
@@ -205,6 +232,10 @@ async fn call_tool(
     let redirect = args
         .get("redirect_stderr_to_stdout")
         .and_then(|v| v.as_bool());
+    let stop_early = args
+        .get("stop_on_first_failure")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let requests: Vec<SubmissionRequest> = match name {
         "execute_code" => vec![SubmissionRequest {
@@ -230,6 +261,7 @@ async fn call_tool(
             max_processes_and_or_threads: None,
             max_file_size: None,
             redirect_stderr_to_stdout: redirect,
+            extra: serde_json::Map::new(),
         }],
         "execute_test_suite" => {
             let cases = args
@@ -238,6 +270,13 @@ async fn call_tool(
                 .ok_or_else(|| "missing array field: cases".to_string())?;
             if cases.is_empty() {
                 return Ok(serde_json::json!({"passed": 0, "total": 0, "results": []}));
+            }
+            if cases.len() > engine.cfg.max_batch_size {
+                return Err(format!(
+                    "cases count {} exceeds MAX_BATCH_SIZE ({})",
+                    cases.len(),
+                    engine.cfg.max_batch_size
+                ));
             }
             cases
                 .iter()
@@ -264,6 +303,7 @@ async fn call_tool(
                     max_processes_and_or_threads: None,
                     max_file_size: None,
                     redirect_stderr_to_stdout: redirect,
+                    extra: serde_json::Map::new(),
                 })
                 .collect()
         }
@@ -287,18 +327,12 @@ async fn call_tool(
         .total_submissions
         .fetch_add(native_items.len() as u64, Ordering::Relaxed);
     engine.metrics.total_batches.fetch_add(1, Ordering::Relaxed);
-    engine
-        .metrics
-        .in_flight_batches
-        .fetch_add(1, Ordering::Relaxed);
 
     let mut slots: Vec<Option<InternalResult>> = vec![None; native_items.len()];
-    engine.execute_native_batch(&native_items, &mut slots).await;
-
     engine
-        .metrics
-        .in_flight_batches
-        .fetch_sub(1, Ordering::Relaxed);
+        .execute_native_batch(&native_items, &mut slots, stop_early)
+        .await;
+
     engine
         .metrics
         .record_batch_latency_ms(t0.elapsed().as_secs_f64() * 1000.0);

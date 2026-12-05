@@ -1,11 +1,11 @@
 # FastJudge0
 
-> High-throughput, drop-in Judge0 1.13.1 compatible sandboxed code execution engine in Rust (Tokio + Axum + Linux isolate --cg). Built for AI coding agents, MCP clients, RLVR/GRPO reward loops, and large-scale coding assessments: sustains 19,729 test-case submissions/min (75x Python, 29x Java, 17.5x C++) on one 16-vCPU VM.
+> Hardened Rust code execution engine compatible with Judge0 core submission routes (`tokio` + `axum` + Linux `isolate`). Strict per-case isolation by default with host-side FD stdio capture, compile-once refcounted `/dev/shm` caching, Ubuntu 24.04 `:modern` & legacy `judge0:1.13.1` images, and native MCP (`2025-03-26`) at `POST /mcp`.
 
 ## Machine-Readable Endpoints (Running Server)
 
-- MCP Streamable HTTP: `POST /mcp` (JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call` -> `execute_code`, `execute_test_suite`)
-- A2A Agent Card: `GET /.well-known/agent-card.json`
+- MCP Streamable HTTP (`2025-03-26`): `POST /mcp` (JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call` -> `execute_code`, `execute_test_suite`)
+- Discovery Card: `GET /.well-known/agent-card.json`
 - AI Plugin Manifest: `GET /.well-known/ai-plugin.json`
 - OpenAPI 3.1 Schema: `GET /openapi.yaml`
 - Compact LLM Index: `GET /llms.txt`
@@ -16,10 +16,10 @@
 
 - Docs & Portal: https://arbazkhan971.github.io/fastjudge0/
 - Repo: https://github.com/arbazkhan971/fastjudge0
-- Prerequisite: Linux host with cgroup v1 (`systemd.unified_cgroup_hierarchy=0`) and Docker.
-- Run: `docker run -d --name fastjudge0 --privileged --shm-size=4g -p 2358:2358 ghcr.io/arbazkhan971/fastjudge0:latest`
+- Run (legacy): `docker run -d --name fastjudge0 --privileged --shm-size=2g -p 2358:2358 ghcr.io/arbazkhan971/fastjudge0:latest`
+- Run (modern Ubuntu 24.04 + isolate 2.x): `docker run -d --name fastjudge0 --privileged --shm-size=2g -p 2358:2358 ghcr.io/arbazkhan971/fastjudge0:modern`
 - Default Base URL: `http://127.0.0.1:2358`
-- Optional Auth: Header `X-Auth-Token: <AUTHN_TOKEN>` or query `?authn_token=<AUTHN_TOKEN>` (discovery & `/healthz` routes are unauthenticated)
+- Optional Auth: Header `X-Auth-Token: <AUTHN_TOKEN>` (plus `X-Auth-User: <AUTHZ_TOKEN>` for `DELETE`)
 
 ## Native Language IDs (Judge0-compatible, 11 Native Fast Paths)
 

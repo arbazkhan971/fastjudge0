@@ -1,12 +1,16 @@
 {
   "name": "fastjudge0",
-  "version": "0.4.0",
-  "description": "Zero-dependency TypeScript SDK for FastJudge0 (drop-in high-throughput Judge0 engine in Rust)",
+  "version": "0.5.0",
+  "description": "Zero-dependency ESM & TypeScript SDK for FastJudge0 and Judge0",
   "type": "module",
-  "main": "./fastjudge0.ts",
-  "types": "./fastjudge0.ts",
+  "main": "./fastjudge0.mjs",
+  "types": "./fastjudge0.d.ts",
   "exports": {
-    ".": "./fastjudge0.ts"
+    ".": {
+      "types": "./fastjudge0.d.ts",
+      "import": "./fastjudge0.mjs",
+      "default": "./fastjudge0.mjs"
+    }
   },
   "keywords": [
     "judge0",

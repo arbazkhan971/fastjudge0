@@ -63,6 +63,7 @@ def main():
         if pid == 0:
             # Child process: redirect stdio, enforce per-case CPU limit, execute AST.
             try:
+                os.setpgid(0, 0)
                 resource.setrlimit(resource.RLIMIT_CPU, (cpu_ceil, cpu_ceil + 1))
                 fd_in = os.open(in_file, os.O_RDONLY)
                 fd_out = os.open(out_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
@@ -74,6 +75,7 @@ def main():
                     if fd > 2:
                         os.close(fd)
 
+                sys.argv = [os.path.basename(script_path)]
                 sys.stdin = os.fdopen(0, "r", encoding="utf-8", errors="replace", closefd=False)
                 sys.stdout = os.fdopen(1, "w", encoding="utf-8", errors="replace", buffering=1, closefd=False)
                 sys.stderr = os.fdopen(2, "w", encoding="utf-8", errors="replace", buffering=1, closefd=False)
@@ -117,7 +119,7 @@ def main():
             if time.monotonic() >= deadline:
                 timed_out = True
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    os.killpg(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 _, st, ru = os.wait4(pid, 0)
@@ -125,6 +127,10 @@ def main():
                 rusage = ru
                 break
             time.sleep(0.002)
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
         wall_ms = max(1, int((time.monotonic() - t0) * 1000))
         cpu_ms = 1

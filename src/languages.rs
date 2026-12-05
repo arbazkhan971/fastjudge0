@@ -1,3 +1,6 @@
+use std::path::Path;
+use std::sync::OnceLock;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeKind {
     Bash,       // 46
@@ -20,6 +23,73 @@ pub struct LanguageSpec {
     pub kind: NativeKind,
     pub source_file: &'static str,
     pub is_compiled: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolchainPaths {
+    pub bash: &'static str,
+    pub gcc: &'static str,
+    pub gxx: &'static str,
+    pub go: &'static str,
+    pub javac: &'static str,
+    pub java: &'static str,
+    pub node: &'static str,
+    pub php: &'static str,
+    pub python3: &'static str,
+    pub rustc: &'static str,
+    pub tsc: &'static str,
+    pub sqlite3: &'static str,
+    pub ld_library_path: &'static str,
+    pub fingerprint: String,
+}
+
+fn pick_bin(candidates: &[&'static str]) -> &'static str {
+    for &p in candidates {
+        if Path::new(p).exists() {
+            return p;
+        }
+    }
+    candidates[0]
+}
+
+static TOOLCHAINS: OnceLock<ToolchainPaths> = OnceLock::new();
+
+pub fn toolchains() -> &'static ToolchainPaths {
+    TOOLCHAINS.get_or_init(|| {
+        let is_legacy = Path::new("/usr/local/openjdk13/bin/javac").exists();
+        let profile = if is_legacy {
+            "judge0-1.13.1"
+        } else {
+            "modern-ubuntu"
+        };
+        let gcc = pick_bin(&["/usr/local/gcc-9.2.0/bin/gcc", "/usr/bin/gcc"]);
+        let gxx = pick_bin(&["/usr/local/gcc-9.2.0/bin/g++", "/usr/bin/g++"]);
+        let ld_library_path = if Path::new("/usr/local/gcc-9.2.0/lib64").exists() {
+            "/usr/local/gcc-9.2.0/lib64:/usr/local/gcc-9.2.0/lib"
+        } else {
+            "/usr/local/lib:/usr/lib/x86_64-linux-gnu:/usr/lib/aarch64-linux-gnu:/usr/lib"
+        };
+        ToolchainPaths {
+            bash: pick_bin(&["/usr/local/bash-5.0/bin/bash", "/usr/bin/bash", "/bin/bash"]),
+            gcc,
+            gxx,
+            go: pick_bin(&[
+                "/usr/local/go-1.13.5/bin/go",
+                "/usr/bin/go",
+                "/usr/local/go/bin/go",
+            ]),
+            javac: pick_bin(&["/usr/local/openjdk13/bin/javac", "/usr/bin/javac"]),
+            java: pick_bin(&["/usr/local/openjdk13/bin/java", "/usr/bin/java"]),
+            node: pick_bin(&["/usr/local/node-12.14.0/bin/node", "/usr/bin/node"]),
+            php: pick_bin(&["/usr/local/php-7.4.1/bin/php", "/usr/bin/php"]),
+            python3: pick_bin(&["/usr/local/python-3.8.1/bin/python3", "/usr/bin/python3"]),
+            rustc: pick_bin(&["/usr/local/rust-1.40.0/bin/rustc", "/usr/bin/rustc"]),
+            tsc: pick_bin(&["/usr/bin/tsc", "/usr/local/bin/tsc"]),
+            sqlite3: pick_bin(&["/usr/bin/sqlite3"]),
+            ld_library_path,
+            fingerprint: format!("{}:{}:{}", profile, gcc, std::env::consts::ARCH),
+        }
+    })
 }
 
 pub fn lookup_native_language(id: u32) -> Option<LanguageSpec> {

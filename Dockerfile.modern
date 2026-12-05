@@ -1,0 +1,41 @@
+FROM rust:alpine AS builder
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
+COPY llms.txt llms-full.txt openapi.yaml ./
+COPY .well-known ./.well-known
+COPY src ./src
+RUN touch src/main.rs && cargo build --release
+
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+USER root
+
+LABEL org.opencontainers.image.source="https://github.com/arbazkhan971/fastjudge0" \
+      org.opencontainers.image.description="Modern Ubuntu 24.04 + ioi/isolate v2 (cgroup v2 capable) FastJudge0 code execution engine" \
+      org.opencontainers.image.licenses="MIT" \
+      io.modelcontextprotocol.server.name="io.github.arbazkhan971/fastjudge0"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates git make gcc g++ pkg-config libcap-dev libseccomp-dev libsystemd-dev \
+      python3 openjdk-21-jdk-headless golang-go rustc php-cli nodejs node-typescript \
+      sqlite3 bash \
+    && git clone --depth 1 https://github.com/ioi/isolate.git /tmp/isolate \
+    && make -C /tmp/isolate isolate default.cf \
+    && install -d /usr/local/bin /usr/local/etc /var/local/lib/isolate \
+    && install -m 4755 /tmp/isolate/isolate /usr/local/bin/isolate \
+    && install -m 644 /tmp/isolate/default.cf /usr/local/etc/isolate \
+    && rm -rf /tmp/isolate \
+    && apt-get purge -y git make pkg-config libcap-dev libseccomp-dev libsystemd-dev \
+    && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/target/release/fastjudge0 /usr/local/bin/fastjudge0
+COPY harness/ /usr/local/share/fastjudge0/
+RUN javac /usr/local/share/fastjudge0/BatchRunner.java && \
+    chmod 755 /usr/local/bin/fastjudge0 /usr/local/share/fastjudge0/*.py && \
+    chmod 644 /usr/local/share/fastjudge0/*.java /usr/local/share/fastjudge0/*.class && \
+    (java -Xshare:dump || true)
+
+EXPOSE 2358
+ENTRYPOINT ["/usr/local/bin/fastjudge0"]

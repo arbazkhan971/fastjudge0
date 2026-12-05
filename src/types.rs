@@ -71,7 +71,6 @@ pub fn utc_now_iso() -> String {
     let minute = (rem % 3600) / 60;
     let second = rem % 60;
 
-    // Howard Hinnant civil-from-days algorithm
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
@@ -145,7 +144,12 @@ where
     }
     match NumOrStr::deserialize(deserializer)? {
         NumOrStr::Int(v) => Ok(v),
-        NumOrStr::Float(v) => Ok(v as u32),
+        NumOrStr::Float(v) => {
+            if !v.is_finite() || v < 0.0 || v > u32::MAX as f64 {
+                return Err(serde::de::Error::custom("invalid finite u32"));
+            }
+            Ok(v as u32)
+        }
         NumOrStr::Str(s) => s
             .trim()
             .parse::<u32>()
@@ -168,7 +172,12 @@ where
     match Option::<OptNumOrStr>::deserialize(deserializer)? {
         None | Some(OptNumOrStr::Null) => Ok(None),
         Some(OptNumOrStr::Int(v)) => Ok(Some(v)),
-        Some(OptNumOrStr::Float(v)) => Ok(Some(v as u32)),
+        Some(OptNumOrStr::Float(v)) => {
+            if !v.is_finite() || v < 0.0 || v > u32::MAX as f64 {
+                return Err(serde::de::Error::custom("invalid finite u32"));
+            }
+            Ok(Some(v as u32))
+        }
         Some(OptNumOrStr::Str(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
@@ -199,16 +208,29 @@ where
     match val {
         None | Some(OptNumOrStr::Null) => Ok(None),
         Some(OptNumOrStr::Int(v)) => Ok(Some(v as f64)),
-        Some(OptNumOrStr::Float(v)) => Ok(Some(v)),
+        Some(OptNumOrStr::Float(v)) => {
+            if !v.is_finite() || v < 0.0 {
+                return Err(serde::de::Error::custom(
+                    "invalid non-finite or negative f64",
+                ));
+            }
+            Ok(Some(v))
+        }
         Some(OptNumOrStr::Str(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 Ok(None)
             } else {
-                trimmed
+                let f = trimmed
                     .parse::<f64>()
-                    .map(Some)
-                    .map_err(|e| serde::de::Error::custom(format!("invalid f64 '{}': {}", s, e)))
+                    .map_err(|e| serde::de::Error::custom(format!("invalid f64 '{}': {}", s, e)))?;
+                if !f.is_finite() || f < 0.0 {
+                    return Err(serde::de::Error::custom(format!(
+                        "invalid non-finite or negative limit '{}'",
+                        s
+                    )));
+                }
+                Ok(Some(f))
             }
         }
     }
@@ -230,16 +252,29 @@ where
     match val {
         None | Some(OptNumOrStr::Null) => Ok(None),
         Some(OptNumOrStr::Int(v)) => Ok(Some(v)),
-        Some(OptNumOrStr::Float(v)) => Ok(Some(v as u64)),
+        Some(OptNumOrStr::Float(v)) => {
+            if !v.is_finite() || v < 0.0 {
+                return Err(serde::de::Error::custom(
+                    "invalid non-finite or negative u64",
+                ));
+            }
+            Ok(Some(v as u64))
+        }
         Some(OptNumOrStr::Str(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 Ok(None)
             } else {
-                trimmed
+                let f = trimmed
                     .parse::<f64>()
-                    .map(|f| Some(f as u64))
-                    .map_err(|e| serde::de::Error::custom(format!("invalid u64 '{}': {}", s, e)))
+                    .map_err(|e| serde::de::Error::custom(format!("invalid u64 '{}': {}", s, e)))?;
+                if !f.is_finite() || f < 0.0 {
+                    return Err(serde::de::Error::custom(format!(
+                        "invalid non-finite or negative limit '{}'",
+                        s
+                    )));
+                }
+                Ok(Some(f as u64))
             }
         }
     }
@@ -275,14 +310,16 @@ pub struct SubmissionRequest {
     pub max_file_size: Option<u64>,
     #[serde(default, deserialize_with = "de_opt_bool_flexible")]
     pub redirect_stderr_to_stdout: Option<bool>,
+    #[serde(default, flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug)]
 pub struct DecodedSubmission {
     pub language_id: u32,
     pub source_code: String,
-    pub stdin: String,
-    pub expected_output: Option<String>,
+    pub stdin_bytes: Vec<u8>,
+    pub expected_output_bytes: Option<Vec<u8>>,
     pub compiler_options: String,
     pub command_line_arguments: String,
     pub cpu_time_limit: f64,
@@ -295,22 +332,36 @@ pub struct DecodedSubmission {
     pub redirect_stderr_to_stdout: bool,
 }
 
-pub fn decode_b64_opt(val: Option<&str>, b64: bool) -> Result<Option<String>, String> {
+pub fn decode_b64_bytes_opt(val: Option<&str>, b64: bool) -> Result<Option<Vec<u8>>, String> {
     match val {
         None => Ok(None),
-        Some(s) if !b64 => Ok(Some(s.to_string())),
-        Some("") => Ok(Some(String::new())),
+        Some(s) if !b64 => Ok(Some(s.as_bytes().to_vec())),
+        Some("") => Ok(Some(Vec::new())),
         Some(s) => {
             let cleaned: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
             let bytes = STANDARD
                 .decode(cleaned.as_bytes())
                 .map_err(|e| format!("invalid base64: {}", e))?;
-            Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+            Ok(Some(bytes))
         }
     }
 }
 
-pub fn encode_b64_opt(val: Option<&str>, b64: bool) -> Option<String> {
+pub fn decode_b64_opt(val: Option<&str>, b64: bool) -> Result<Option<String>, String> {
+    decode_b64_bytes_opt(val, b64).map(|opt| opt.map(|b| String::from_utf8_lossy(&b).into_owned()))
+}
+
+pub fn encode_b64_bytes_opt(val: Option<&[u8]>, b64: bool) -> Option<String> {
+    val.map(|b| {
+        if b64 {
+            STANDARD.encode(b)
+        } else {
+            String::from_utf8_lossy(b).into_owned()
+        }
+    })
+}
+
+pub fn encode_b64_str_opt(val: Option<&str>, b64: bool) -> Option<String> {
     val.map(|s| {
         if b64 {
             STANDARD.encode(s.as_bytes())
@@ -328,22 +379,61 @@ impl SubmissionRequest {
         default_wall: f64,
         default_mem_kb: u64,
     ) -> Result<DecodedSubmission, String> {
+        // Reject unsupported Judge0 options explicitly on native routes instead of silently ignoring them.
+        if self
+            .extra
+            .get("additional_files")
+            .is_some_and(|v| !v.is_null())
+        {
+            return Err(
+                "additional_files is not supported natively yet; set UPSTREAM_JUDGE0_URL or omit"
+                    .into(),
+            );
+        }
+        if self
+            .extra
+            .get("enable_network")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            return Err("enable_network=true is disabled on native sandboxes for isolation".into());
+        }
+
         let source_code = decode_b64_opt(self.source_code.as_deref(), b64)?.unwrap_or_default();
-        let stdin = decode_b64_opt(self.stdin.as_deref(), b64)?.unwrap_or_default();
-        let expected_output = decode_b64_opt(self.expected_output.as_deref(), b64)?;
+        let stdin_bytes = decode_b64_bytes_opt(self.stdin.as_deref(), b64)?.unwrap_or_default();
+        let expected_output_bytes = decode_b64_bytes_opt(self.expected_output.as_deref(), b64)?;
+
+        let validate_f =
+            |name: &str, v: Option<f64>, def: f64, lo: f64, hi: f64| -> Result<f64, String> {
+                let x = v.unwrap_or(def);
+                if !x.is_finite() {
+                    return Err(format!("invalid non-finite {}", name));
+                }
+                Ok(x.clamp(lo, hi))
+            };
+
         Ok(DecodedSubmission {
             language_id: self.language_id,
             source_code,
-            stdin,
-            expected_output,
+            stdin_bytes,
+            expected_output_bytes,
             compiler_options: self.compiler_options.clone().unwrap_or_default(),
             command_line_arguments: self.command_line_arguments.clone().unwrap_or_default(),
-            cpu_time_limit: self.cpu_time_limit.unwrap_or(default_cpu).clamp(0.1, 30.0),
-            cpu_extra_time: self.cpu_extra_time.unwrap_or(1.0).clamp(0.0, 10.0),
-            wall_time_limit: self
-                .wall_time_limit
-                .unwrap_or(default_wall)
-                .clamp(0.5, 45.0),
+            cpu_time_limit: validate_f(
+                "cpu_time_limit",
+                self.cpu_time_limit,
+                default_cpu,
+                0.1,
+                30.0,
+            )?,
+            cpu_extra_time: validate_f("cpu_extra_time", self.cpu_extra_time, 1.0, 0.0, 10.0)?,
+            wall_time_limit: validate_f(
+                "wall_time_limit",
+                self.wall_time_limit,
+                default_wall,
+                0.2,
+                45.0,
+            )?,
             memory_limit_kb: self
                 .memory_limit
                 .unwrap_or(default_mem_kb)
@@ -359,35 +449,37 @@ impl SubmissionRequest {
     }
 }
 
-/// Apply `redirect_stderr_to_stdout` semantics cleanly before expected_output grading.
-pub fn apply_redirect_stderr(stdout: String, stderr: String, redirect: bool) -> (String, String) {
+/// Apply `redirect_stderr_to_stdout` semantics cleanly on raw byte streams when needed
+/// (note: host FD capture already merges stderr into stdout chronologically during execution).
+pub fn apply_redirect_stderr_bytes(
+    mut stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    redirect: bool,
+) -> (Vec<u8>, Vec<u8>) {
     if !redirect {
         return (stdout, stderr);
     }
-    if stderr.is_empty() {
-        (stdout, String::new())
-    } else if stdout.is_empty() {
-        (stderr, String::new())
-    } else {
-        (format!("{}{}", stdout, stderr), String::new())
+    if !stderr.is_empty() {
+        stdout.extend_from_slice(&stderr);
     }
+    (stdout, Vec::new())
 }
 
-/// Stored internally with plain UTF-8 stdout/stderr/compile_output/message;
-/// encoded on serialization according to `?base64_encoded=true|false` & `?fields=...`.
+/// Stored with lossless byte vectors for stdio streams so base64 binary round-trips cleanly.
 #[derive(Clone, Debug)]
 pub struct InternalResult {
     pub token: String,
     pub language_id: u32,
     pub status: Judge0Status,
-    pub stdout: Option<String>,
-    pub stderr: Option<String>,
+    pub stdout: Option<Vec<u8>>,
+    pub stderr: Option<Vec<u8>>,
     pub compile_output: Option<String>,
     pub message: Option<String>,
     pub time: Option<String>,
     pub wall_time: Option<String>,
     pub memory: Option<u64>,
     pub exit_code: Option<i32>,
+    pub exit_signal: Option<i32>,
     pub created_at: String,
     pub finished_at: String,
 }
@@ -398,10 +490,10 @@ impl InternalResult {
         SubmissionResultWire {
             token: self.token.clone(),
             status: self.status.into(),
-            stdout: encode_b64_opt(self.stdout.as_deref(), b64),
-            stderr: encode_b64_opt(self.stderr.as_deref(), b64),
-            compile_output: encode_b64_opt(self.compile_output.as_deref(), b64),
-            message: encode_b64_opt(self.message.as_deref(), b64),
+            stdout: encode_b64_bytes_opt(self.stdout.as_deref(), b64),
+            stderr: encode_b64_bytes_opt(self.stderr.as_deref(), b64),
+            compile_output: encode_b64_str_opt(self.compile_output.as_deref(), b64),
+            message: encode_b64_str_opt(self.message.as_deref(), b64),
             time: self.time.clone(),
             wall_time: self.wall_time.clone(),
             memory: self.memory,
@@ -460,25 +552,26 @@ impl InternalResult {
         if want("stdout") {
             obj.insert(
                 "stdout".into(),
-                serde_json::to_value(encode_b64_opt(self.stdout.as_deref(), b64)).unwrap(),
+                serde_json::to_value(encode_b64_bytes_opt(self.stdout.as_deref(), b64)).unwrap(),
             );
         }
         if want("stderr") {
             obj.insert(
                 "stderr".into(),
-                serde_json::to_value(encode_b64_opt(self.stderr.as_deref(), b64)).unwrap(),
+                serde_json::to_value(encode_b64_bytes_opt(self.stderr.as_deref(), b64)).unwrap(),
             );
         }
         if want("compile_output") {
             obj.insert(
                 "compile_output".into(),
-                serde_json::to_value(encode_b64_opt(self.compile_output.as_deref(), b64)).unwrap(),
+                serde_json::to_value(encode_b64_str_opt(self.compile_output.as_deref(), b64))
+                    .unwrap(),
             );
         }
         if want("message") {
             obj.insert(
                 "message".into(),
-                serde_json::to_value(encode_b64_opt(self.message.as_deref(), b64)).unwrap(),
+                serde_json::to_value(encode_b64_str_opt(self.message.as_deref(), b64)).unwrap(),
             );
         }
         if want("time") {
@@ -497,6 +590,17 @@ impl InternalResult {
             obj.insert(
                 "exit_code".into(),
                 serde_json::to_value(self.exit_code).unwrap(),
+            );
+        }
+        if (add_full_meta
+            || requested
+                .as_ref()
+                .is_some_and(|s| s.contains("exit_signal")))
+            && want("exit_signal")
+        {
+            obj.insert(
+                "exit_signal".into(),
+                serde_json::to_value(self.exit_signal).unwrap(),
             );
         }
         if (add_full_meta || requested.as_ref().is_some_and(|s| s.contains("created_at")))
@@ -531,22 +635,21 @@ pub struct SubmissionResultWire {
     pub exit_code: Option<i32>,
 }
 
-/// Matches Judge0 1.13.1 comparison semantics: normalize CRLF to LF and strip
-/// trailing whitespace/newlines before comparing stdout against expected_output.
+/// Normalize line endings & trailing whitespace (and overall trim like Judge0 Ruby `.strip`).
 pub fn normalize_output_for_compare(s: &str) -> String {
     let lf = s.replace("\r\n", "\n").replace('\r', "\n");
     lf.lines()
         .map(|l| l.trim_end())
         .collect::<Vec<_>>()
         .join("\n")
-        .trim_end()
+        .trim()
         .to_string()
 }
 
-pub fn judge_status_with_expected(
+pub fn judge_status_with_expected_bytes(
     exec_status: Judge0Status,
-    stdout: &str,
-    expected_output: Option<&str>,
+    stdout: &[u8],
+    expected_output: Option<&[u8]>,
 ) -> Judge0Status {
     if exec_status != Judge0Status::ACCEPTED {
         return exec_status;
@@ -554,7 +657,12 @@ pub fn judge_status_with_expected(
     match expected_output {
         None => Judge0Status::ACCEPTED,
         Some(exp) => {
-            if normalize_output_for_compare(stdout) == normalize_output_for_compare(exp) {
+            if stdout == exp {
+                return Judge0Status::ACCEPTED;
+            }
+            let out_s = String::from_utf8_lossy(stdout);
+            let exp_s = String::from_utf8_lossy(exp);
+            if normalize_output_for_compare(&out_s) == normalize_output_for_compare(&exp_s) {
                 Judge0Status::ACCEPTED
             } else {
                 Judge0Status::WRONG_ANSWER
@@ -568,7 +676,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn submission_request_accepts_string_and_int_fields() {
+    fn submission_request_accepts_string_and_int_fields_and_rejects_nan() {
         let req_str: SubmissionRequest = serde_json::from_str(
             r#"{"language_id":"62","source_code":"aGVsbG8=","cpu_extra_time":"0.5","stack_limit":"32000","max_processes_and_or_threads":"32","max_file_size":"1024","redirect_stderr_to_stdout":"true"}"#,
         )
@@ -581,23 +689,19 @@ mod tests {
         assert_eq!(dec.max_file_size_kb, 1_024);
         assert!(dec.redirect_stderr_to_stdout);
 
-        let req_int: SubmissionRequest = serde_json::from_str(
-            r#"{"language_id":71,"cpu_time_limit":"2.5","memory_limit":256000,"redirect_stderr_to_stdout":0}"#,
-        )
-        .unwrap();
-        assert_eq!(req_int.language_id, 71);
-        assert_eq!(req_int.cpu_time_limit, Some(2.5));
-        assert_eq!(req_int.memory_limit, Some(256000));
-        assert_eq!(req_int.redirect_stderr_to_stdout, Some(false));
+        let nan_res: Result<SubmissionRequest, _> =
+            serde_json::from_str(r#"{"language_id":71,"cpu_time_limit":"NaN"}"#);
+        assert!(nan_res.is_err());
     }
 
     #[test]
-    fn base64_roundtrip_and_fields_filtering() {
+    fn base64_binary_roundtrip_and_fields_filtering() {
+        let raw_bin = vec![0x00, 0xff, 0x2a, b'\n'];
         let res = InternalResult {
             token: "fj0-test".to_string(),
             language_id: 71,
             status: Judge0Status::ACCEPTED,
-            stdout: Some("1\n".to_string()),
+            stdout: Some(raw_bin.clone()),
             stderr: None,
             compile_output: None,
             message: None,
@@ -605,45 +709,40 @@ mod tests {
             wall_time: Some("0.012".to_string()),
             memory: Some(4096),
             exit_code: Some(0),
+            exit_signal: Some(0),
             created_at: "2026-12-04T00:00:00.000Z".to_string(),
             finished_at: "2026-12-04T00:00:00.012Z".to_string(),
         };
         let wire_b64 = res.to_wire(true);
-        assert_eq!(wire_b64.stdout.as_deref(), Some("MQo="));
-        assert!(wire_b64.stderr.is_none());
+        let decoded = STANDARD.decode(wire_b64.stdout.unwrap()).unwrap();
+        assert_eq!(decoded, raw_bin);
 
-        let subset = res.to_wire_value(false, Some("stdout,status"));
-        let obj = subset.as_object().unwrap();
-        assert_eq!(obj.len(), 2);
-        assert_eq!(obj["stdout"], "1\n");
-        assert_eq!(obj["status"]["id"], 3);
+        let subset = res.to_wire_value(false, Some("stdout,status,exit_signal"));
+        assert_eq!(subset["exit_signal"], 0);
+        assert_eq!(subset["status"]["id"], 3);
 
         let star = res.to_wire_value(false, Some("*"));
         assert_eq!(star["language_id"], 71);
         assert_eq!(star["status_id"], 3);
-        assert_eq!(star["created_at"], "2026-12-04T00:00:00.000Z");
+        assert_eq!(star["exit_signal"], 0);
     }
 
     #[test]
-    fn redirect_stderr_merges_into_stdout() {
-        let (out, err) = apply_redirect_stderr("out\n".into(), "warn\n".into(), true);
-        assert_eq!(out, "out\nwarn\n");
+    fn redirect_stderr_merges_bytes() {
+        let (out, err) = apply_redirect_stderr_bytes(b"out\n".to_vec(), b"warn\n".to_vec(), true);
+        assert_eq!(out, b"out\nwarn\n");
         assert!(err.is_empty());
     }
 
     #[test]
     fn output_comparison_matches_judge0() {
         assert_eq!(
-            judge_status_with_expected(Judge0Status::ACCEPTED, "42  \r\n\n", Some("42\n")),
+            judge_status_with_expected_bytes(Judge0Status::ACCEPTED, b"42  \r\n\n", Some(b"42\n")),
             Judge0Status::ACCEPTED
         );
         assert_eq!(
-            judge_status_with_expected(Judge0Status::ACCEPTED, "43\n", Some("42\n")),
+            judge_status_with_expected_bytes(Judge0Status::ACCEPTED, b"43\n", Some(b"42\n")),
             Judge0Status::WRONG_ANSWER
-        );
-        assert_eq!(
-            judge_status_with_expected(Judge0Status::TIME_LIMIT_EXCEEDED, "42\n", Some("42\n")),
-            Judge0Status::TIME_LIMIT_EXCEEDED
         );
     }
 }

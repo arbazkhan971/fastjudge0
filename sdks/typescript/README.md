@@ -1,9 +1,9 @@
-# fastjudge0 (TypeScript SDK)
+# fastjudge0 (Node 18+ ESM & TypeScript SDK)
 
-Zero-dependency TypeScript client using standard `fetch` (Node 18+, Bun, Deno, Cloudflare Workers).
+Zero-dependency client using standard `fetch` (Node 18+, Bun, Deno, Cloudflare Workers).
 
-```ts
-import { FastJudge0Client, NATIVE_LANGUAGES } from "./fastjudge0";
+```js
+import { FastJudge0Client, NATIVE_LANGUAGES } from "fastjudge0";
 
 const client = new FastJudge0Client({ baseUrl: "http://localhost:2358" });
 const summary = await client.gradeTestCases(

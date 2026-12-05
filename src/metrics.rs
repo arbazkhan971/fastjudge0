@@ -15,6 +15,9 @@ pub struct Metrics {
     pub internal_errors: AtomicU64,
     pub in_flight_batches: AtomicUsize,
     pub active_workers: AtomicUsize,
+    pub unhealthy_boxes: AtomicUsize,
+    latency_sum_us: AtomicU64,
+    latency_count: AtomicU64,
     latencies_ms: Mutex<VecDeque<f64>>,
 }
 
@@ -31,16 +34,24 @@ impl Metrics {
             internal_errors: AtomicU64::new(0),
             in_flight_batches: AtomicUsize::new(0),
             active_workers: AtomicUsize::new(0),
+            unhealthy_boxes: AtomicUsize::new(0),
+            latency_sum_us: AtomicU64::new(0),
+            latency_count: AtomicU64::new(0),
             latencies_ms: Mutex::new(VecDeque::with_capacity(LATENCY_WINDOW)),
         }
     }
 
     pub fn record_batch_latency_ms(&self, ms: f64) {
-        if let Ok(mut guard) = self.latencies_ms.lock() {
-            if guard.len() >= LATENCY_WINDOW {
-                guard.pop_front();
+        if ms.is_finite() && ms >= 0.0 {
+            self.latency_count.fetch_add(1, Ordering::Relaxed);
+            self.latency_sum_us
+                .fetch_add((ms * 1000.0) as u64, Ordering::Relaxed);
+            if let Ok(mut guard) = self.latencies_ms.lock() {
+                if guard.len() >= LATENCY_WINDOW {
+                    guard.pop_front();
+                }
+                guard.push_back(ms);
             }
-            guard.push_back(ms);
         }
     }
 
@@ -74,8 +85,10 @@ impl Metrics {
             "workers_total": total_workers,
             "workers_active": active,
             "workers_idle": total_workers.saturating_sub(active),
+            "unhealthy_boxes": self.unhealthy_boxes.load(Ordering::Relaxed),
             "latency_ms": {
-                "samples": sorted.len(),
+                "samples": self.latency_count.load(Ordering::Relaxed),
+                "window_samples": sorted.len(),
                 "p50": pct(50.0),
                 "p95": pct(95.0),
                 "p99": pct(99.0),
@@ -83,15 +96,16 @@ impl Metrics {
         })
     }
 
-    pub fn prometheus_text(&self, total_workers: usize) -> String {
+    pub fn prometheus_text(&self, total_workers: usize, openmetrics: bool) -> String {
         let snap = self.snapshot(total_workers);
         let u = |k: &str| snap[k].as_u64().unwrap_or(0);
         let p50 = snap["latency_ms"]["p50"].as_f64().unwrap_or(0.0);
         let p95 = snap["latency_ms"]["p95"].as_f64().unwrap_or(0.0);
         let p99 = snap["latency_ms"]["p99"].as_f64().unwrap_or(0.0);
-        let samples = snap["latency_ms"]["samples"].as_u64().unwrap_or(0);
+        let count = self.latency_count.load(Ordering::Relaxed);
+        let sum_ms = (self.latency_sum_us.load(Ordering::Relaxed) as f64) / 1000.0;
 
-        format!(
+        let mut body = format!(
             "# HELP fastjudge0_submissions_total Total submissions processed\n\
              # TYPE fastjudge0_submissions_total counter\n\
              fastjudge0_submissions_total {subs}\n\
@@ -128,12 +142,16 @@ impl Metrics {
              # HELP fastjudge0_workers_idle Currently idle isolate workers\n\
              # TYPE fastjudge0_workers_idle gauge\n\
              fastjudge0_workers_idle {widle}\n\
-             # HELP fastjudge0_batch_latency_ms Recent batch latency percentiles in milliseconds\n\
+             # HELP fastjudge0_unhealthy_boxes Quarantined isolate boxes that failed cleanup/reinit\n\
+             # TYPE fastjudge0_unhealthy_boxes gauge\n\
+             fastjudge0_unhealthy_boxes {unhealthy}\n\
+             # HELP fastjudge0_batch_latency_ms Batch latency rolling quantiles and monotonic sum/count\n\
              # TYPE fastjudge0_batch_latency_ms summary\n\
              fastjudge0_batch_latency_ms{{quantile=\"0.5\"}} {p50:.2}\n\
              fastjudge0_batch_latency_ms{{quantile=\"0.95\"}} {p95:.2}\n\
              fastjudge0_batch_latency_ms{{quantile=\"0.99\"}} {p99:.2}\n\
-             fastjudge0_batch_latency_ms_count {samples}\n",
+             fastjudge0_batch_latency_ms_sum {sum_ms:.3}\n\
+             fastjudge0_batch_latency_ms_count {count}\n",
             subs = u("total_submissions"),
             batches = u("total_batches"),
             chits = u("compile_cache_hits"),
@@ -146,11 +164,17 @@ impl Metrics {
             wtot = u("workers_total"),
             wact = u("workers_active"),
             widle = u("workers_idle"),
+            unhealthy = u("unhealthy_boxes"),
             p50 = p50,
             p95 = p95,
             p99 = p99,
-            samples = samples,
-        )
+            sum_ms = sum_ms,
+            count = count,
+        );
+        if openmetrics {
+            body.push_str("# EOF\n");
+        }
+        body
     }
 }
 
@@ -159,15 +183,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prometheus_exposition_renders_counters_and_quantiles() {
+    fn prometheus_and_openmetrics_render_valid_summary() {
         let m = Metrics::new();
         m.total_submissions.fetch_add(42, Ordering::Relaxed);
         m.record_batch_latency_ms(12.5);
         m.record_batch_latency_ms(25.0);
-        let text = m.prometheus_text(16);
+        let text = m.prometheus_text(16, false);
         assert!(text.contains("# TYPE fastjudge0_submissions_total counter"));
         assert!(text.contains("fastjudge0_submissions_total 42"));
-        assert!(text.contains("fastjudge0_workers_total 16"));
-        assert!(text.contains("fastjudge0_batch_latency_ms{quantile=\"0.95\"}"));
+        assert!(text.contains("fastjudge0_batch_latency_ms_sum 37.500"));
+        assert!(text.contains("fastjudge0_batch_latency_ms_count 2"));
+        assert!(!text.ends_with("# EOF\n"));
+
+        let om = m.prometheus_text(16, true);
+        assert!(om.ends_with("# EOF\n"));
     }
 }

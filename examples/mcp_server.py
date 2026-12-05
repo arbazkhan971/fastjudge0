@@ -13,12 +13,13 @@ import base64
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "fastjudge0-mcp", "version": "0.4.0"}
+PROTOCOL_VERSION = "2025-03-26"
+SERVER_INFO = {"name": "fastjudge0-mcp", "version": "0.5.0"}
 
 
 def base_url() -> str:
@@ -66,6 +67,7 @@ def run_batch(submissions):
             for row in poll.get("submissions", []):
                 if row and row.get("token"):
                     by_tok[row["token"]] = row
+            time.sleep(0.1)
         res = [by_tok[t] for t in tokens]
 
     decoded = []

@@ -1,9 +1,10 @@
-"""Zero-dependency Python SDK for FastJudge0."""
+"""Zero-dependency Python SDK for FastJudge0 and Judge0 servers."""
 
 from __future__ import annotations
 
 import base64
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -133,6 +134,7 @@ class FastJudge0Client:
         submissions: Sequence[Dict[str, Any]],
         wait: bool = True,
         base64_encoded: bool = False,
+        stop_on_first_failure: bool = False,
     ) -> List[Dict[str, Any]]:
         qs = urllib.parse.urlencode(
             {
@@ -140,7 +142,52 @@ class FastJudge0Client:
                 "wait": str(wait).lower(),
             }
         )
-        return self._request("POST", f"/submissions/batch?{qs}", payload={"submissions": list(submissions)})
+        body: Dict[str, Any] = {"submissions": list(submissions)}
+        if stop_on_first_failure:
+            body["stop_on_first_failure"] = True
+        return self._request("POST", f"/submissions/batch?{qs}", payload=body)
+
+    def _poll_batch_until_terminal(
+        self,
+        initial_rows: List[Dict[str, Any]],
+        expected_count: int,
+        base64_encoded: bool = False,
+        poll_timeout: float = 60.0,
+    ) -> List[Dict[str, Any]]:
+        is_ready = lambda r: isinstance(r.get("status"), dict) and int(r["status"].get("id") or 0) >= 3
+        if len(initial_rows) == expected_count and all(is_ready(r) for r in initial_rows):
+            return initial_rows
+
+        tokens = [r.get("token") for r in initial_rows if r.get("token")]
+        if len(tokens) != expected_count:
+            raise FastJudge0Error(
+                502,
+                f"Expected {expected_count} submission results/tokens, got {len(initial_rows)}",
+            )
+
+        by_tok = {r["token"]: r for r in initial_rows if r.get("token")}
+        deadline = time.monotonic() + poll_timeout
+        delay = 0.1
+        while time.monotonic() < deadline:
+            pending = [t for t in tokens if not is_ready(by_tok[t])]
+            if not pending:
+                break
+            q = urllib.parse.urlencode(
+                {
+                    "tokens": ",".join(pending),
+                    "base64_encoded": str(base64_encoded).lower(),
+                }
+            )
+            poll = self._request("GET", f"/submissions/batch?{q}")
+            for row in poll.get("submissions", []):
+                if isinstance(row, dict) and row.get("token"):
+                    by_tok[row["token"]] = row
+            if all(is_ready(by_tok[t]) for t in tokens):
+                break
+            time.sleep(delay)
+            delay = min(0.5, delay * 1.5)
+
+        return [by_tok[t] for t in tokens]
 
     def grade_test_cases(
         self,
@@ -150,8 +197,10 @@ class FastJudge0Client:
         cpu_time_limit: float = 5.0,
         wall_time_limit: float = 10.0,
         memory_limit: int = 128_000,
+        poll_timeout: float = 60.0,
+        stop_on_first_failure: bool = False,
     ) -> Dict[str, Any]:
-        """Compile once & grade all test cases in one isolate batch."""
+        """Compile once & grade all test cases cleanly (polls receipts if upstream is async)."""
         payloads: List[Dict[str, Any]] = []
         for tc in test_cases:
             stdin = tc.stdin if isinstance(tc, TestCase) else str(tc.get("stdin", ""))
@@ -168,12 +217,20 @@ class FastJudge0Client:
                 item["expected_output"] = expected
             payloads.append(item)
 
-        results = self.execute_batch(payloads, wait=True)
+        if not payloads:
+            return {"passed": 0, "total": 0, "all_passed": False, "results": []}
+
+        raw_results = self.execute_batch(
+            payloads, wait=True, stop_on_first_failure=stop_on_first_failure
+        )
+        results = self._poll_batch_until_terminal(
+            raw_results, len(payloads), base64_encoded=False, poll_timeout=poll_timeout
+        )
         passed = sum(1 for r in results if (r.get("status") or {}).get("id") == 3)
         return {
             "passed": passed,
-            "total": len(results),
-            "all_passed": passed == len(results),
+            "total": len(payloads),
+            "all_passed": len(results) == len(payloads) and passed == len(payloads),
             "results": results,
         }
 

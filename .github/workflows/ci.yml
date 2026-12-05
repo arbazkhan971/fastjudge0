@@ -18,9 +18,31 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo clippy --all-targets -- -D warnings
+      - name: Verify Node ESM SDK import & Python SDK syntax
+        run: |
+          node --input-type=module -e "import { FastJudge0Client, NATIVE_LANGUAGES } from './sdks/typescript/fastjudge0.mjs'; if (Object.keys(NATIVE_LANGUAGES).length !== 11 || typeof FastJudge0Client !== 'function') process.exit(1); console.log('TS/ESM SDK OK')"
+          python3 -m py_compile sdks/python/fastjudge0.py examples/mcp_server.py examples/rlvr_batch_eval.py benchmarks/ci_e2e_security_test.py
 
-  docker:
+  docker-legacy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t fastjudge0:ci .
+      - run: docker build -t fastjudge0:legacy .
+
+  docker-modern-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f Dockerfile.modern -t fastjudge0:modern .
+      - name: Boot modern container & run 11-language + adversarial security suite
+        run: |
+          set -euo pipefail
+          docker run -d --name fj0-ci \
+            --privileged --shm-size=2g \
+            -p 2358:2358 \
+            -e WORKERS=2 \
+            -e AUTHN_TOKEN=ci-secret \
+            -e AUTHZ_TOKEN=ci-admin \
+            fastjudge0:modern
+          trap 'docker logs fj0-ci || true; docker rm -f fj0-ci || true' EXIT
+          python3 benchmarks/ci_e2e_security_test.py

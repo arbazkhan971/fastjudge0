@@ -1,12 +1,11 @@
 openapi: 3.1.0
 info:
   title: FastJudge0 API
-  version: 0.4.0
+  version: 0.5.0
   description: >
-    Drop-in, Judge0 1.13.1-compatible sandboxed code execution engine in Rust
-    across 11 native fast languages with Prometheus /metrics/prometheus,
-    Streamable HTTP MCP (/mcp), A2A Agent Card (/.well-known/agent-card.json),
-    and llms.txt discovery.
+    Hardened Rust execution engine compatible with Judge0 core submission APIs
+    across 11 native languages, strict per-case Linux isolate sandboxing, OpenMetrics /metrics/prometheus,
+    Streamable HTTP MCP 2025-03-26 (/mcp), and llms.txt discovery.
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT

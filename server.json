@@ -2,16 +2,16 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.arbazkhan971/fastjudge0",
   "title": "FastJudge0 Code Execution Engine",
-  "description": "Rust Judge0 engine with isolate --cg sandboxing across 11 languages (19,729 cases/min on 16 vCPU).",
+  "description": "Hardened Rust Judge0 engine with isolate sandboxing across 11 languages and native MCP.",
   "repository": {
     "url": "https://github.com/arbazkhan971/fastjudge0",
     "source": "github"
   },
-  "version": "0.4.0",
+  "version": "0.5.0",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/arbazkhan971/fastjudge0:0.4.0",
+      "identifier": "ghcr.io/arbazkhan971/fastjudge0:0.5.0",
       "transport": {
         "type": "streamable-http",
         "url": "http://127.0.0.1:2358/mcp"

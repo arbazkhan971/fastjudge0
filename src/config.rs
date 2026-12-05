@@ -8,13 +8,18 @@ pub struct Config {
     pub box_id_start: u32,
     pub cache_dir: String,
     pub cache_max_entries: usize,
+    pub cache_max_bytes: u64,
     pub token_ttl_secs: u64,
+    pub max_stored_tokens: usize,
     pub authn_header: String,
     pub authn_token: String,
     pub authz_header: String,
     pub authz_token: String,
     pub upstream_judge0_url: Option<String>,
     pub max_queue_size: usize,
+    pub max_batch_size: usize,
+    pub max_output_bytes: usize,
+    pub isolate_cgroup_mode: String,
     pub batch_harness_enabled: bool,
     pub default_cpu_limit: f64,
     pub default_wall_limit: f64,
@@ -61,10 +66,18 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(2048),
+            cache_max_bytes: env::var("CACHE_MAX_BYTES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1_073_741_824),
             token_ttl_secs: env::var("TOKEN_TTL_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(900),
+            max_stored_tokens: env::var("MAX_STORED_TOKENS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10_000),
             authn_header: env::var("AUTHN_HEADER").unwrap_or_else(|_| "X-Auth-Token".to_string()),
             authn_token: env::var("AUTHN_TOKEN").unwrap_or_default(),
             authz_header: env::var("AUTHZ_HEADER").unwrap_or_else(|_| "X-Auth-User".to_string()),
@@ -77,7 +90,21 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(2000),
-            batch_harness_enabled: env_bool("BATCH_HARNESS_ENABLED", true),
+            max_batch_size: env::var("MAX_BATCH_SIZE")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(100)
+                .clamp(1, 1000),
+            max_output_bytes: env::var("MAX_OUTPUT_BYTES")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(4_194_304)
+                .clamp(4096, 16_777_216),
+            isolate_cgroup_mode: env::var("ISOLATE_CGROUP_MODE")
+                .unwrap_or_else(|_| "auto".to_string())
+                .trim()
+                .to_ascii_lowercase(),
+            batch_harness_enabled: env_bool("BATCH_HARNESS_ENABLED", false),
             default_cpu_limit: env::var("CPU_TIME_LIMIT")
                 .ok()
                 .and_then(|v| v.parse().ok())

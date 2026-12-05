@@ -16,7 +16,8 @@ use crate::runner::Engine;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{error, info};
+use tokio::sync::Semaphore;
+use tracing::{error, info, warn};
 
 #[tokio::main]
 async fn main() {
@@ -28,24 +29,49 @@ async fn main() {
         .init();
 
     let cfg = Config::from_env();
+    if cfg.authn_token.is_empty() && cfg.bind_addr != "127.0.0.1" && cfg.bind_addr != "::1" {
+        warn!(
+            "AUTHN_TOKEN is empty while bound to {} — set AUTHN_TOKEN before exposing FastJudge0 to untrusted networks",
+            cfg.bind_addr
+        );
+    }
+
     info!(
-        "starting fastjudge0 on {}:{} with {} workers (box_id_start={}, upstream={:?})",
-        cfg.bind_addr, cfg.port, cfg.workers, cfg.box_id_start, cfg.upstream_judge0_url
+        "starting fastjudge0 v{} on {}:{} with {} workers (box_id_start={}, cgroup_mode={}, batch_harness_enabled={})",
+        env!("CARGO_PKG_VERSION"),
+        cfg.bind_addr,
+        cfg.port,
+        cfg.workers,
+        cfg.box_id_start,
+        cfg.isolate_cgroup_mode,
+        cfg.batch_harness_enabled
     );
 
     let metrics = Arc::new(Metrics::new());
-    let pool = match BoxPool::init(cfg.box_id_start, cfg.workers, Arc::clone(&metrics)).await {
+    let pool = match BoxPool::init(
+        cfg.box_id_start,
+        cfg.workers,
+        &cfg.isolate_cgroup_mode,
+        Arc::clone(&metrics),
+    )
+    .await
+    {
         Ok(p) => p,
         Err(e) => {
             error!("failed to initialize isolate BoxPool: {}", e);
             std::process::exit(1);
         }
     };
+    info!("isolate BoxPool ready (use_cg={})", pool.use_cg);
 
-    let compile_cache = Arc::new(CompileCache::new(&cfg.cache_dir, cfg.cache_max_entries));
-    let tokens = Arc::new(TokenStore::new(cfg.token_ttl_secs));
+    let compile_cache = Arc::new(CompileCache::new(
+        &cfg.cache_dir,
+        cfg.cache_max_entries,
+        cfg.cache_max_bytes,
+    ));
+    let tokens = Arc::new(TokenStore::new(cfg.token_ttl_secs, cfg.max_stored_tokens));
+    let admission_sem = Arc::new(Semaphore::new(cfg.max_queue_size.max(1)));
 
-    // Periodic expired-token reaper so in-memory TokenStore stays bounded.
     let reaper_tokens = Arc::clone(&tokens);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
@@ -71,6 +97,7 @@ async fn main() {
         compile_cache,
         tokens,
         metrics,
+        admission_sem,
         http,
     });
 

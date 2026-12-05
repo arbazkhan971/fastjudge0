@@ -17,7 +17,7 @@ import java.util.TimeZone;
  * individually in clean isolate containers.
  */
 public final class BatchRunner {
-    private static final int MAX_CAPTURE_BYTES = 262_144; // 256 KB
+    private static int maxCaptureBytes = 4_194_304; // 4 MB default, configurable via arg[5]
     private static volatile boolean allowHalt = false;
 
     private static final class ExitTrappedException extends SecurityException {
@@ -34,7 +34,7 @@ public final class BatchRunner {
 
         @Override
         public synchronized void write(int b) {
-            if (buf.size() < MAX_CAPTURE_BYTES) {
+            if (buf.size() < maxCaptureBytes) {
                 buf.write(b);
             } else {
                 truncated = true;
@@ -43,7 +43,7 @@ public final class BatchRunner {
 
         @Override
         public synchronized void write(byte[] b, int off, int len) {
-            int rem = MAX_CAPTURE_BYTES - buf.size();
+            int rem = maxCaptureBytes - buf.size();
             if (rem > 0) {
                 int n = Math.min(rem, len);
                 buf.write(b, off, n);
@@ -51,6 +51,10 @@ public final class BatchRunner {
             if (len > rem) {
                 truncated = true;
             }
+        }
+
+        boolean isTruncated() {
+            return truncated;
         }
 
         byte[] toByteArray() {
@@ -69,6 +73,9 @@ public final class BatchRunner {
         File outDir = new File(args[2]);
         int numCases = Integer.parseInt(args[3]);
         long wallMs = Long.parseLong(args[4]);
+        if (args.length >= 6) {
+            maxCaptureBytes = Math.max(4096, Integer.parseInt(args[5]));
+        }
 
         final PrintStream origOut = System.out;
         final PrintStream origErr = System.err;
@@ -194,7 +201,7 @@ public final class BatchRunner {
                 return;
             }
 
-            if (fatalVm[0]) {
+            if (outCap.isTruncated() || errCap.isTruncated() || fatalVm[0]) {
                 writeBytes(outFile, outCap.toByteArray());
                 writeBytes(errFile, errCap.toByteArray());
                 writeMeta(metaFile, "FALLBACK", 1, elapsedNs[0] / 1_000_000L);

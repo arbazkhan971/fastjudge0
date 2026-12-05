@@ -29,6 +29,7 @@ def run_child(argv, stdin_path, stdout_path, stderr_path, cpu_limit_s, wall_limi
     pid = os.fork()
     if pid == 0:
         try:
+            os.setpgid(0, 0)
             resource.setrlimit(resource.RLIMIT_CPU, (cpu_ceil, cpu_ceil + 1))
             fd_in = os.open(stdin_path, os.O_RDONLY)
             fd_out = os.open(stdout_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
@@ -59,7 +60,7 @@ def run_child(argv, stdin_path, stdout_path, stderr_path, cpu_limit_s, wall_limi
         if time.monotonic() >= deadline:
             timed_out = True
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.killpg(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             _, st, ru = os.wait4(pid, 0)
@@ -67,6 +68,10 @@ def run_child(argv, stdin_path, stdout_path, stderr_path, cpu_limit_s, wall_limi
             rusage = ru
             break
         time.sleep(0.002)
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
 
     wall_ms = max(1, int((time.monotonic() - t0) * 1000))
     cpu_ms = max(1, int((rusage.ru_utime + rusage.ru_stime) * 1000)) if rusage else 1

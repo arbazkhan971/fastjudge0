@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Live end-to-end functional & adversarial security suite executed in CI
+against a running FastJudge0 container.
+
+Covers:
+1. All 11 native languages (Bash, C, C++, Go, Java, JS, PHP, Python, Rust, TS, SQLite)
+   including Accepted + Wrong Answer / Compile Error checks.
+2. Adversarial security & isolation probes:
+   - Symlink read attack (`ln -s /proc/1/environ _stdout.txt`)
+   - FIFO hang DoS attack (`mkfifo _stdout.txt`)
+   - Unbounded device OOM attack (`ln -s /dev/zero _stdout.txt`)
+   - Cross-tenant `/tmp` persistence probe across submissions
+   - Dangerous `compiler_options` (`-wrapper ...`) rejection
+   - Strict CPU TLE precision (`cpu_time_limit=0.5`, proving no 5s floor)
+   - Large >256 KB stdout accuracy + `DELETE` `AUTHZ_TOKEN` enforcement + MCP 2025-03-26 + SDK poll
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "sdks", "python"))
+from fastjudge0 import FastJudge0Client, FastJudge0Error  # noqa: E402
+
+BASE = os.environ.get("FASTJUDGE0_URL", "http://127.0.0.1:2358").rstrip("/")
+TOKEN = os.environ.get("AUTHN_TOKEN", "ci-secret")
+ADMIN = os.environ.get("AUTHZ_TOKEN", "ci-admin")
+
+
+def req(method: str, path: str, body=None, headers=None, timeout=20.0):
+    h = {"Accept": "application/json", "X-Auth-Token": TOKEN}
+    if headers:
+        h.update(headers)
+    data = None
+    if body is not None:
+        h["Content-Type"] = "application/json"
+        data = json.dumps(body).encode("utf-8")
+    r = urllib.request.Request(f"{BASE}{path}", data=data, headers=h, method=method)
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                return resp.status, json.loads(raw)
+            except Exception:
+                return resp.status, raw
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            return e.code, json.loads(raw)
+        except Exception:
+            return e.code, raw
+
+
+def wait_ready():
+    for _ in range(45):
+        try:
+            with urllib.request.urlopen(f"{BASE}/healthz", timeout=2) as r:
+                if r.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.5)
+    raise RuntimeError("FastJudge0 did not become healthy in time")
+
+
+def run_all():
+    wait_ready()
+    print("[1/4] Testing all 11 native languages...")
+    cases = [
+        (46, "read x; echo $((x * 2))", "21\n", "42\n"),
+        (50, '#include <stdio.h>\nint main(){int x;if(scanf("%d",&x)!=1)return 1;printf("%d\\n",x*2);return 0;}', "21\n", "42\n"),
+        (54, '#include <iostream>\nint main(){int x;if(!(std::cin>>x))return 1;std::cout<<(x*2)<<"\\n";}', "21\n", "42\n"),
+        (60, 'package main\nimport "fmt"\nfunc main(){var x int;fmt.Scan(&x);fmt.Println(x*2)}', "21\n", "42\n"),
+        (62, 'import java.util.*;public class Main{public static void main(String[] a){Scanner s=new Scanner(System.in);System.out.println(s.nextInt()*2);}}', "21\n", "42\n"),
+        (63, 'const x=Number(require("fs").readFileSync(0,"utf8").trim());console.log(x*2);', "21\n", "42\n"),
+        (68, '<?php $x=intval(trim(fgets(STDIN))); echo ($x*2)."\\n"; ?>', "21\n", "42\n"),
+        (71, 'print(int(input()) * 2)', "21\n", "42\n"),
+        (73, 'use std::io::{self,Read};fn main(){let mut s=String::new();io::stdin().read_to_string(&mut s).unwrap();let x:i64=s.trim().parse().unwrap();println!("{}",x*2);}', "21\n", "42\n"),
+        (74, 'declare function require(name: string): any; const fs = require("fs"); const x: number = Number(fs.readFileSync(0,"utf8").trim()); console.log(x*2);', "21\n", "42\n"),
+        (82, 'SELECT 21 * 2;', "", "42\n"),
+    ]
+    for lang_id, src, stdin, exp in cases:
+        st, res = req("POST", "/submissions?base64_encoded=false", {
+            "language_id": lang_id,
+            "source_code": src,
+            "stdin": stdin,
+            "expected_output": exp,
+            "cpu_time_limit": 5.0,
+            "wall_time_limit": 10.0,
+            "memory_limit": 512000 if lang_id in (60, 62, 73, 74) else 128000,
+        }, timeout=30.0)
+        assert st == 201, f"lang {lang_id} HTTP {st}: {res}"
+        sid = res["status"]["id"]
+        assert sid == 3, f"lang {lang_id} expected Accepted(3), got {res}"
+        print(f"  PASS language_id={lang_id}")
+
+    # Wrong Answer + Compile Error check
+    _, wa = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 71, "source_code": "print(99)", "expected_output": "42\n"
+    })
+    assert wa["status"]["id"] == 4, f"Expected WA(4), got {wa}"
+
+    _, ce = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 54, "source_code": "int main() { syntax error"
+    })
+    assert ce["status"]["id"] == 6, f"Expected CE(6), got {ce}"
+
+    print("[2/4] Adversarial security & sandbox-escape probes...")
+    # A. Symlink /proc/1/environ read must NOT leak AUTHN_TOKEN
+    _, sym = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 46,
+        "source_code": "rm -f _stdout.txt; ln -s /proc/1/environ _stdout.txt; echo OK",
+    })
+    out_sym = sym.get("stdout") or ""
+    assert TOKEN not in out_sym, f"SECRET LEAK via symlink: {out_sym}"
+    assert "OK" in out_sym, f"Host FD stdout broken: {sym}"
+
+    # B. FIFO hang attack must NOT hang server (< 3s)
+    t0 = time.monotonic()
+    _, fifo = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 46,
+        "source_code": "rm -f _stdout.txt; mkfifo _stdout.txt; echo DONE",
+    }, timeout=8.0)
+    assert time.monotonic() - t0 < 5.0, "FIFO attack delayed response"
+    assert "DONE" in (fifo.get("stdout") or "")
+
+    # C. /dev/zero symlink OOM attack must NOT hang/OOM
+    _, devz = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 46,
+        "source_code": "rm -f _stdout.txt; ln -s /dev/zero _stdout.txt; echo SAFE",
+    }, timeout=8.0)
+    assert "SAFE" in (devz.get("stdout") or "")
+
+    # D. Cross-tenant /tmp persistence probe (run several to hit all pool slots!)
+    req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 46,
+        "source_code": "echo CROSS_TENANT_SECRET > /tmp/leak_probe.txt; echo wrote",
+    })
+    for _ in range(5):
+        _, probe = req("POST", "/submissions?base64_encoded=false", {
+            "language_id": 46,
+            "source_code": "cat /tmp/leak_probe.txt 2>/dev/null || echo CLEAN",
+        })
+        assert "CROSS_TENANT_SECRET" not in (probe.get("stdout") or ""), f"/tmp leaked: {probe}"
+
+    # E. Dangerous compiler_options rejected
+    _, copts = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 50,
+        "source_code": "int main(){return 0;}",
+        "compiler_options": "-wrapper /bin/sh,-c,id",
+    })
+    assert copts["status"]["id"] == 6, f"Expected CE rejection for -wrapper: {copts}"
+
+    print("[3/4] Strict limits, >256KB output, async wait=false, authz DELETE...")
+    # F. 0.5s CPU TLE precision (proves no bogus 5s floor!)
+    t_tle = time.monotonic()
+    _, tle = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 71,
+        "source_code": "while True:\n    pass",
+        "cpu_time_limit": 0.5,
+        "wall_time_limit": 2.0,
+    })
+    dt_tle = time.monotonic() - t_tle
+    assert tle["status"]["id"] == 5, f"Expected TLE(5), got {tle}"
+    assert dt_tle < 3.5, f"0.5s TLE took {dt_tle:.2f}s"
+
+    # G. >256KB output accuracy
+    _, big = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 71,
+        "source_code": "print('A' * 350000)",
+        "expected_output": ("A" * 350000) + "\n",
+    })
+    assert big["status"]["id"] == 3, f">256KB output failed: {big['status']}"
+
+    # H. Async wait=false + DELETE AUTHZ check
+    st_async, tok_obj = req("POST", "/submissions?base64_encoded=false&wait=false", {
+        "language_id": 71, "source_code": "print(123)"
+    })
+    assert st_async == 201 and tok_obj["token"].startswith("fj0-"), tok_obj
+    tok = tok_obj["token"]
+    for _ in range(30):
+        _, polled = req("GET", f"/submissions/{tok}?base64_encoded=false")
+        if polled["status"]["id"] >= 3:
+            assert polled["stdout"] == "123\n"
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("async wait=false did not reach terminal status")
+
+    st_del_noauthz, _ = req("DELETE", f"/submissions/{tok}")
+    assert st_del_noauthz == 403, f"Expected 403 without AUTHZ_TOKEN, got {st_del_noauthz}"
+    st_del_ok, _ = req("DELETE", f"/submissions/{tok}", headers={"X-Auth-User": ADMIN})
+    assert st_del_ok == 200
+
+    print("[4/4] MCP 2025-03-26, Prometheus/OpenMetrics, and Python SDK...")
+    st_orig, _ = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Origin": "https://evil.example"})
+    assert st_orig == 403
+    _, mcp_init = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert mcp_init["result"]["protocolVersion"] == "2025-03-26"
+
+    _, prom = req("GET", "/metrics/prometheus", headers={"Accept": "text/plain"})
+    assert "fastjudge0_submissions_total" in prom
+    assert "fastjudge0_batch_latency_ms_sum" in prom
+
+    sdk = FastJudge0Client(BASE, token=TOKEN)
+    summary = sdk.grade_test_cases(
+        "print(int(input()) + 1)",
+        71,
+        [{"stdin": "4\n", "expected_output": "5\n"}, {"stdin": "9\n", "expected_output": "10\n"}],
+    )
+    assert summary["all_passed"] and summary["passed"] == 2
+
+    print("ALL_CI_E2E_SECURITY_TESTS_PASSED")
+
+
+if __name__ == "__main__":
+    run_all()

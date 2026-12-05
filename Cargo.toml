@@ -1,9 +1,9 @@
 [package]
 name = "fastjudge0"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
-description = "Drop-in, Judge0-compatible code execution engine in Rust using Linux isolate --cg"
+description = "Drop-in, Judge0-compatible code execution engine in Rust using Linux isolate"
 documentation = "https://arbazkhan971.github.io/fastjudge0/"
 repository = "https://github.com/arbazkhan971/fastjudge0"
 readme = "README.md"
@@ -16,6 +16,7 @@ axum = "0.7"
 base64 = "0.22"
 dashmap = "6"
 hex = "0.4"
+libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
