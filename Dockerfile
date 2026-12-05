@@ -1,5 +1,5 @@
 FROM rust:alpine AS builder
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache musl-dev gcc
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
@@ -22,5 +22,6 @@ RUN /usr/local/openjdk13/bin/javac /usr/local/share/fastjudge0/BatchRunner.java 
     chmod 644 /usr/local/share/fastjudge0/*.java /usr/local/share/fastjudge0/*.class && \
     (/usr/local/openjdk13/bin/java -Xshare:dump || true)
 
+ENV TOKEN_DB_PATH=/tmp/fastjudge0-tokens.db
 EXPOSE 2358
 ENTRYPOINT ["/usr/local/bin/fastjudge0"]

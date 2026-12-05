@@ -2,6 +2,16 @@
 
 All notable changes to FastJudge0 are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-05
+
+### Added
+- **Multi-File Projects (`additional_files` ZIP + inline `files[]` + Judge0 ID `89`):** Safe base64 ZIP extraction and inline multi-file staging inside `isolate` with Zip-Slip path traversal checks, ZIP symlink rejection (`by_index` decode-time check + extract-time check), `8 MiB` single-file / `32 MiB` total zip-bomb limits, and native `language_id = 89` (`compile` + `run` scripts, `#!` shebangs, or compiled ELF binaries).
+- **Durable SQLite WAL Persistence (`TOKEN_DB_PATH`):** Embedded `rusqlite` WAL token storage persisting async submission results and TTL expiration across container restarts and crashes.
+- **SSRF-Safe Webhook Callbacks (`callback_url`):** Async `PUT` callback delivery with retries (`ENABLE_CALLBACKS=true`, `ALLOW_PRIVATE_CALLBACKS=false`), blocking loopback, RFC1918, metadata (`169.254.169.254`), `0.0.0.0/8`, CGNAT, IPv4-mapped/compatible IPv6, HTTP 30x redirects, and DNS rebinding (async DNS validation + socket address pinning).
+- **Real-Time SSE Streaming & Playground UI:** Added `POST /submissions/stream` (`text/event-stream` emitting `status` and terminal `result` events) and zero-dependency `GET /ui` interactive playground.
+- **C++ Pre-Warmed PCH & Multi-Arch `:modern`:** Precompiled `bits/stdc++.h` (`O0.gch` + `O2.gch`) in `Dockerfile.modern` and added multi-arch (`linux/amd64,linux/arm64`) publishing for `:modern` in `release.yml`.
+- **Expanded Live E2E CI Gate (`benchmarks/ci_e2e_security_test.py`):** Verifies all 12 native routes (including ID `89`), `additional_files` ZIP + `files[]`, Zip-Slip `422`, metadata SSRF `422`, SSE `/submissions/stream`, `/ui`, `stop_on_first_failure`, and `docker restart` SQLite token persistence.
+
 ## [0.5.0] - 2026-12-05
 
 ### Security & Isolation (P0 Fixes)

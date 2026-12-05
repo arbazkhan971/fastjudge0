@@ -10,6 +10,7 @@ export const NATIVE_LANGUAGES = {
   rust: 73,
   typescript: 74,
   sql: 82,
+  multi_file: 89,
 } as const;
 
 export interface FastJudge0Options {
@@ -18,15 +19,23 @@ export interface FastJudge0Options {
   authnHeader?: string;
 }
 
+export interface InlineFile {
+  path: string;
+  content: string;
+}
+
 export interface SubmissionRequest {
   language_id: number;
-  source_code: string;
+  source_code?: string;
   stdin?: string;
   expected_output?: string;
   cpu_time_limit?: number;
   wall_time_limit?: number;
   memory_limit?: number;
   redirect_stderr_to_stdout?: boolean;
+  additional_files?: string;
+  files?: InlineFile[];
+  callback_url?: string;
 }
 
 export interface SubmissionResult {

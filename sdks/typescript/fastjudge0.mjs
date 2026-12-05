@@ -10,6 +10,7 @@ export const NATIVE_LANGUAGES = Object.freeze({
   rust: 73,
   typescript: 74,
   sql: 82,
+  multi_file: 89,
 });
 
 const isTerminal = (r) => typeof r?.status?.id === "number" && r.status.id >= 3;

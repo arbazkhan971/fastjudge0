@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 
 PROTOCOL_VERSION = "2025-03-26"
-SERVER_INFO = {"name": "fastjudge0-mcp", "version": "0.5.0"}
+SERVER_INFO = {"name": "fastjudge0-mcp", "version": "0.6.0"}
 
 
 def base_url() -> str:
@@ -91,15 +91,28 @@ TOOLS = [
         "name": "execute_code",
         "description": (
             "Execute code inside a FastJudge0 Linux isolate sandbox. Native fast "
-            "language_id values: 71=Python3, 62=Java13, 54=C++, 50=C, 82=SQLite, "
-            "63=NodeJS, 46=Bash (plus any Judge0 language if upstream proxy enabled)."
+            "language_id values: 46=Bash, 50=C, 54=C++, 60=Go, 62=Java, 63=NodeJS, "
+            "68=PHP, 71=Python3, 73=Rust, 74=TypeScript, 82=SQLite, 89=Multi-file "
+            "(compile+run), plus any Judge0 language if upstream proxy enabled."
         ),
         "inputSchema": {
             "type": "object",
-            "required": ["language_id", "source_code"],
+            "required": ["language_id"],
             "properties": {
-                "language_id": {"type": "integer", "description": "Judge0 language ID (e.g. 71=Python, 62=Java, 54=C++)"},
-                "source_code": {"type": "string"},
+                "language_id": {"type": "integer", "description": "Judge0 language ID (e.g. 71=Python, 62=Java, 54=C++, 89=Multi-file)"},
+                "source_code": {"type": "string", "default": ""},
+                "files": {
+                    "type": "array",
+                    "description": "Optional multi-file [{path, content}] entries written into sandbox root",
+                    "items": {
+                        "type": "object",
+                        "required": ["path", "content"],
+                        "properties": {
+                            "path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                    },
+                },
                 "stdin": {"type": "string", "default": ""},
                 "expected_output": {"type": "string"},
                 "cpu_time_limit": {"type": "number", "default": 5.0},
@@ -115,10 +128,22 @@ TOOLS = [
         ),
         "inputSchema": {
             "type": "object",
-            "required": ["language_id", "source_code", "cases"],
+            "required": ["language_id", "cases"],
             "properties": {
                 "language_id": {"type": "integer"},
-                "source_code": {"type": "string"},
+                "source_code": {"type": "string", "default": ""},
+                "files": {
+                    "type": "array",
+                    "description": "Optional multi-file [{path, content}] entries",
+                    "items": {
+                        "type": "object",
+                        "required": ["path", "content"],
+                        "properties": {
+                            "path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                    },
+                },
                 "cases": {
                     "type": "array",
                     "items": {
@@ -139,7 +164,8 @@ TOOLS = [
 
 def handle_tool_call(name: str, args: dict):
     lang_id = int(args["language_id"])
-    src_b64 = b64e(args["source_code"])
+    src_b64 = b64e(args.get("source_code", ""))
+    files = args.get("files") or None
     cpu = float(args.get("cpu_time_limit", 5.0))
     wall = float(args.get("wall_time_limit", 10.0))
 
@@ -151,6 +177,8 @@ def handle_tool_call(name: str, args: dict):
             "cpu_time_limit": cpu,
             "wall_time_limit": wall,
         }
+        if files:
+            sub["files"] = files
         if "expected_output" in args and args["expected_output"] is not None:
             sub["expected_output"] = b64e(args["expected_output"])
         return run_batch([sub])[0]
@@ -166,6 +194,8 @@ def handle_tool_call(name: str, args: dict):
                 "cpu_time_limit": cpu,
                 "wall_time_limit": wall,
             }
+            if files:
+                sub["files"] = files
             if c.get("expected_output") is not None:
                 sub["expected_output"] = b64e(c["expected_output"])
             subs.append(sub)

@@ -20,15 +20,21 @@ jobs:
       - name: Live E2E & Adversarial Security Gate
         run: |
           set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/fj0-rel-data"
           docker run -d --name fj0-rel \
             --privileged --shm-size=2g \
             -p 2358:2358 \
+            -v "${RUNNER_TEMP}/fj0-rel-data:/var/lib/fastjudge0" \
             -e WORKERS=2 \
             -e AUTHN_TOKEN=ci-secret \
             -e AUTHZ_TOKEN=ci-admin \
+            -e TOKEN_DB_PATH=/var/lib/fastjudge0/tokens.db \
             fastjudge0:modern
           trap 'docker logs fj0-rel || true; docker rm -f fj0-rel || true' EXIT
           python3 benchmarks/ci_e2e_security_test.py
+          python3 benchmarks/ci_e2e_security_test.py --write-token "${RUNNER_TEMP}/fj0-rel-tok.txt"
+          docker restart fj0-rel
+          python3 benchmarks/ci_e2e_security_test.py --verify-token "${RUNNER_TEMP}/fj0-rel-tok.txt"
 
   ghcr:
     needs: ci-gate
@@ -38,6 +44,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -50,6 +58,7 @@ jobs:
         with:
           context: .
           file: Dockerfile
+          platforms: linux/amd64
           push: true
           tags: |
             ghcr.io/arbazkhan971/fastjudge0:${{ steps.ver.outputs.version }}
@@ -58,6 +67,7 @@ jobs:
         with:
           context: .
           file: Dockerfile.modern
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: |
             ghcr.io/arbazkhan971/fastjudge0:${{ steps.ver.outputs.version }}-modern

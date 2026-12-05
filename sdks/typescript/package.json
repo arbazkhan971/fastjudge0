@@ -1,6 +1,6 @@
 {
   "name": "fastjudge0",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Zero-dependency ESM & TypeScript SDK for FastJudge0 and Judge0",
   "type": "module",
   "main": "./fastjudge0.mjs",

@@ -1,5 +1,5 @@
 FROM rust:alpine AS builder
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache musl-dev gcc
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
@@ -59,7 +59,14 @@ RUN printf '%s\n' \
     javac /usr/local/share/fastjudge0/BatchRunner.java && \
     chmod 755 /usr/local/bin/fastjudge0 /usr/local/bin/fastjudge0-entrypoint.sh /usr/local/share/fastjudge0/*.py && \
     chmod 644 /usr/local/share/fastjudge0/*.java /usr/local/share/fastjudge0/*.class && \
-    (java -Xshare:dump || true)
+    (java -Xshare:dump || true) && \
+    (STDCXX=$(find /usr/include -path '*/bits/stdc++.h' 2>/dev/null | head -n1); \
+     if [ -n "$STDCXX" ]; then \
+       mkdir -p "${STDCXX}.gch" && \
+       g++ -x c++-header "$STDCXX" -o "${STDCXX}.gch/O0.gch" && \
+       g++ -O2 -x c++-header "$STDCXX" -o "${STDCXX}.gch/O2.gch"; \
+     fi || true)
 
+ENV TOKEN_DB_PATH=/tmp/fastjudge0-tokens.db
 EXPOSE 2358
 ENTRYPOINT ["/usr/local/bin/fastjudge0-entrypoint.sh"]

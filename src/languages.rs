@@ -14,6 +14,7 @@ pub enum NativeKind {
     Rust,       // 73
     TypeScript, // 74
     Sql,        // 82
+    MultiFile,  // 89
 }
 
 #[derive(Clone, Debug)]
@@ -171,6 +172,13 @@ pub fn lookup_native_language(id: u32) -> Option<LanguageSpec> {
             source_file: "script.sql",
             is_compiled: false,
         }),
+        89 => Some(LanguageSpec {
+            id: 89,
+            name: "Multi-file program",
+            kind: NativeKind::MultiFile,
+            source_file: "",
+            is_compiled: false,
+        }),
         _ => None,
     }
 }
@@ -187,7 +195,8 @@ pub fn native_languages_json() -> serde_json::Value {
         {"id": 71, "name": "Python (3.8.1)"},
         {"id": 73, "name": "Rust (1.40.0)"},
         {"id": 74, "name": "TypeScript (3.7.4)"},
-        {"id": 82, "name": "SQL (SQLite 3.27.2)"}
+        {"id": 82, "name": "SQL (SQLite 3.27.2)"},
+        {"id": 89, "name": "Multi-file program"}
     ])
 }
 
@@ -196,8 +205,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_eleven_native_languages_round_trip() {
-        let ids = [46, 50, 54, 60, 62, 63, 68, 71, 73, 74, 82];
+    fn all_twelve_native_languages_round_trip() {
+        let ids = [46, 50, 54, 60, 62, 63, 68, 71, 73, 74, 82, 89];
         let json_list = native_languages_json();
         let arr = json_list.as_array().unwrap();
         assert_eq!(arr.len(), ids.len());

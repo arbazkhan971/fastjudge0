@@ -1,5 +1,7 @@
 mod api;
+mod archive;
 mod cache;
+mod callbacks;
 mod config;
 mod isolate;
 mod languages;
@@ -37,14 +39,15 @@ async fn main() {
     }
 
     info!(
-        "starting fastjudge0 v{} on {}:{} with {} workers (box_id_start={}, cgroup_mode={}, batch_harness_enabled={})",
+        "starting fastjudge0 v{} on {}:{} with {} workers (box_id_start={}, cgroup_mode={}, batch_harness_enabled={}, token_db={:?})",
         env!("CARGO_PKG_VERSION"),
         cfg.bind_addr,
         cfg.port,
         cfg.workers,
         cfg.box_id_start,
         cfg.isolate_cgroup_mode,
-        cfg.batch_harness_enabled
+        cfg.batch_harness_enabled,
+        cfg.token_db_path
     );
 
     let metrics = Arc::new(Metrics::new());
@@ -69,7 +72,11 @@ async fn main() {
         cfg.cache_max_entries,
         cfg.cache_max_bytes,
     ));
-    let tokens = Arc::new(TokenStore::new(cfg.token_ttl_secs, cfg.max_stored_tokens));
+    let tokens = Arc::new(TokenStore::new(
+        cfg.token_ttl_secs,
+        cfg.max_stored_tokens,
+        cfg.token_db_path.as_deref(),
+    ));
     let admission_sem = Arc::new(Semaphore::new(cfg.max_queue_size.max(1)));
 
     let reaper_tokens = Arc::clone(&tokens);

@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
   title: FastJudge0 API
-  version: 0.5.0
+  version: 0.6.0
   description: >
     Hardened Rust execution engine compatible with Judge0 core submission APIs
-    across 11 native languages, strict per-case Linux isolate sandboxing, OpenMetrics /metrics/prometheus,
-    Streamable HTTP MCP 2025-03-26 (/mcp), and llms.txt discovery.
+    across 12 native languages (including ID 89 multi-file), multi-file ZIP & inline files,
+    SQLite WAL persistence, SSRF-safe webhooks, SSE streaming, built-in /ui playground,
+    OpenMetrics /metrics/prometheus, Streamable HTTP MCP 2025-03-26 (/mcp), and llms.txt discovery.
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -106,6 +107,40 @@ paths:
                 $ref: "#/components/schemas/SubmissionResult"
         "503":
           description: Queue full backpressure
+  /submissions/stream:
+    post:
+      summary: Execute a single native submission with real-time Server-Sent Events (SSE)
+      parameters:
+        - $ref: "#/components/parameters/Base64Encoded"
+        - $ref: "#/components/parameters/Fields"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubmissionRequest"
+      responses:
+        "200":
+          description: SSE stream emitting status and terminal result events
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "422":
+          description: Non-native language or invalid payload
+        "503":
+          description: Queue full backpressure
+  /ui:
+    get:
+      summary: Built-in interactive code playground HTML UI
+      security: []
+      responses:
+        "200":
+          description: Self-contained HTML playground
+          content:
+            text/html:
+              schema:
+                type: string
   /submissions/batch:
     post:
       summary: Execute a batch of submissions
@@ -290,6 +325,22 @@ components:
           type: string
         expected_output:
           type: string
+        additional_files:
+          type: string
+          description: Base64-encoded ZIP archive extracted safely into the sandbox (Zip-Slip/symlink/zip-bomb protected)
+        files:
+          type: array
+          items:
+            type: object
+            required: [path, content]
+            properties:
+              path:
+                type: string
+              content:
+                type: string
+        callback_url:
+          type: string
+          description: Optional SSRF-validated HTTP(S) webhook receiving PUT completion payload
         compiler_options:
           type: string
         command_line_arguments:

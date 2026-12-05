@@ -1,5 +1,6 @@
 use crate::types::InternalResult;
 use dashmap::DashMap;
+use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
@@ -7,9 +8,10 @@ use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, OnceCell};
+use tracing::warn;
 use uuid::Uuid;
 
 /// Reference-counted compile artifact directory: removed automatically only once
@@ -73,6 +75,7 @@ impl CompileCache {
         language_id: u32,
         source_code: &str,
         compiler_options: &str,
+        files_hash: &str,
     ) -> String {
         let mut h = Sha256::new();
         h.update((toolchain_fp.len() as u64).to_le_bytes());
@@ -82,6 +85,8 @@ impl CompileCache {
         h.update(compiler_options.as_bytes());
         h.update((source_code.len() as u64).to_le_bytes());
         h.update(source_code.as_bytes());
+        h.update((files_hash.len() as u64).to_le_bytes());
+        h.update(files_hash.as_bytes());
         hex::encode(h.finalize())
     }
 
@@ -163,8 +168,7 @@ impl CompileCache {
 }
 
 /// Safely copy only non-symlink regular files from `src` to `dst`, enforcing a
-/// per-file and total byte limit so attacker symlinks/FIFOs in `/box` cannot sneak
-/// host secrets or bloat `/dev/shm`.
+/// per-file byte limit so attacker symlinks/FIFOs cannot sneak host secrets.
 pub fn copy_dir_regular_files_safe(
     src: &Path,
     dst: &Path,
@@ -227,18 +231,59 @@ pub fn copy_dir_regular_files_safe(
     Ok(total_bytes)
 }
 
+fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
 pub struct TokenStore {
     ttl: Duration,
     max_entries: usize,
     items: DashMap<String, (Instant, InternalResult)>,
+    db: Option<StdMutex<Connection>>,
 }
 
 impl TokenStore {
-    pub fn new(ttl_secs: u64, max_entries: usize) -> Self {
+    pub fn new(ttl_secs: u64, max_entries: usize, db_path: Option<&str>) -> Self {
+        let db = db_path.and_then(|p| {
+            let path = Path::new(p);
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            match Connection::open(path) {
+                Ok(conn) => {
+                    if let Err(e) = conn.execute_batch(
+                        "PRAGMA journal_mode=WAL;
+                         PRAGMA synchronous=NORMAL;
+                         CREATE TABLE IF NOT EXISTS submissions (
+                           token TEXT PRIMARY KEY,
+                           payload BLOB NOT NULL,
+                           expires_at INTEGER NOT NULL
+                         );
+                         CREATE INDEX IF NOT EXISTS idx_submissions_exp ON submissions(expires_at);",
+                    ) {
+                        warn!("failed initializing SQLite TokenStore at {}: {}", p, e);
+                        None
+                    } else {
+                        Some(StdMutex::new(conn))
+                    }
+                }
+                Err(e) => {
+                    warn!("failed opening SQLite TokenStore at {}: {}", p, e);
+                    None
+                }
+            }
+        });
+
         Self {
             ttl: Duration::from_secs(ttl_secs.max(30)),
             max_entries: max_entries.max(64),
             items: DashMap::new(),
+            db,
         }
     }
 
@@ -255,22 +300,69 @@ impl TokenStore {
                 }
             }
         }
+        if let Some(db) = &self.db {
+            if let Ok(payload) = serde_json::to_vec(&result) {
+                let exp = unix_now_secs() + self.ttl.as_secs() as i64;
+                if let Ok(conn) = db.lock() {
+                    let _ = conn.execute(
+                        "INSERT OR REPLACE INTO submissions (token, payload, expires_at) VALUES (?1, ?2, ?3)",
+                        params![result.token, payload, exp],
+                    );
+                }
+            }
+        }
         self.items
             .insert(result.token.clone(), (Instant::now(), result));
     }
 
     pub fn get(&self, token: &str) -> Option<InternalResult> {
-        let entry = self.items.get(token)?;
-        if entry.0.elapsed() > self.ttl {
-            drop(entry);
-            self.items.remove(token);
-            return None;
+        if let Some(entry) = self.items.get(token) {
+            if entry.0.elapsed() > self.ttl {
+                drop(entry);
+                self.items.remove(token);
+            } else {
+                return Some(entry.1.clone());
+            }
         }
-        Some(entry.1.clone())
+        if let Some(db) = &self.db {
+            let now = unix_now_secs();
+            if let Ok(conn) = db.lock() {
+                if let Ok(Some((payload, exp))) = conn
+                    .query_row(
+                        "SELECT payload, expires_at FROM submissions WHERE token = ?1",
+                        params![token],
+                        |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
+                    )
+                    .optional()
+                {
+                    if exp >= now {
+                        if let Ok(res) = serde_json::from_slice::<InternalResult>(&payload) {
+                            self.items
+                                .insert(token.to_string(), (Instant::now(), res.clone()));
+                            return Some(res);
+                        }
+                    } else {
+                        let _ = conn
+                            .execute("DELETE FROM submissions WHERE token = ?1", params![token]);
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn delete(&self, token: &str) -> bool {
-        self.items.remove(token).is_some()
+        let mut deleted = self.items.remove(token).is_some();
+        if let Some(db) = &self.db {
+            if let Ok(conn) = db.lock() {
+                if let Ok(rows) =
+                    conn.execute("DELETE FROM submissions WHERE token = ?1", params![token])
+                {
+                    deleted = deleted || rows > 0;
+                }
+            }
+        }
+        deleted
     }
 
     pub fn sweep_expired(&self) -> usize {
@@ -282,6 +374,15 @@ impl TokenStore {
             }
             keep
         });
+        if let Some(db) = &self.db {
+            let now = unix_now_secs();
+            if let Ok(conn) = db.lock() {
+                let _ = conn.execute(
+                    "DELETE FROM submissions WHERE expires_at < ?1",
+                    params![now],
+                );
+            }
+        }
         removed
     }
 }
@@ -379,7 +480,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Fill >32 entries to evict k0 from the cache map.
         for i in 1..=35 {
             let k = format!("k{}", i);
             let _ = cache
@@ -395,11 +495,8 @@ mod tests {
                 .unwrap();
         }
 
-        // k0 is evicted from lookup, yet held Arc still keeps p0 intact!
         assert!(cache.get("k0").is_none());
         assert!(p0.join("a.out").exists());
-
-        // Dropping last Arc removes the directory cleanly.
         drop(held);
         assert!(!p0.exists());
 
@@ -407,31 +504,38 @@ mod tests {
     }
 
     #[test]
-    fn token_store_put_get_delete() {
-        let store = TokenStore::new(60, 64);
+    fn token_store_sqlite_persists_across_reopen() {
+        let db_file = std::env::temp_dir().join(format!("fj0-tokens-{}.db", Uuid::new_v4()));
+        let db_str = db_file.to_str().unwrap();
         let tok = TokenStore::new_token();
-        assert!(tok.starts_with("fj0-"));
-        store.put(InternalResult {
-            token: tok.clone(),
-            language_id: 71,
-            status: Judge0Status::ACCEPTED,
-            stdout: Some(b"ok\n".to_vec()),
-            stderr: None,
-            compile_output: None,
-            message: None,
-            time: Some("0.010".to_string()),
-            wall_time: Some("0.015".to_string()),
-            memory: Some(1024),
-            exit_code: Some(0),
-            exit_signal: None,
-            created_at: "2026-12-04T00:00:00.000Z".to_string(),
-            finished_at: "2026-12-04T00:00:00.015Z".to_string(),
-        });
-        assert_eq!(
-            store.get(&tok).unwrap().stdout.as_deref(),
-            Some(&b"ok\n"[..])
-        );
-        assert!(store.delete(&tok));
-        assert!(store.get(&tok).is_none());
+        {
+            let store = TokenStore::new(60, 64, Some(db_str));
+            store.put(InternalResult {
+                token: tok.clone(),
+                language_id: 71,
+                status: Judge0Status::ACCEPTED,
+                stdout: Some(b"persisted\n".to_vec()),
+                stderr: None,
+                compile_output: None,
+                message: None,
+                time: Some("0.010".to_string()),
+                wall_time: Some("0.015".to_string()),
+                memory: Some(1024),
+                exit_code: Some(0),
+                exit_signal: None,
+                created_at: "2026-12-05T00:00:00.000Z".to_string(),
+                finished_at: "2026-12-05T00:00:00.015Z".to_string(),
+            });
+        }
+        // Reopen fresh TokenStore simulating server restart after SIGKILL
+        let reopened = TokenStore::new(60, 64, Some(db_str));
+        let loaded = reopened.get(&tok).expect("expected token in SQLite WAL");
+        assert_eq!(loaded.stdout.as_deref(), Some(&b"persisted\n"[..]));
+        assert!(reopened.delete(&tok));
+        assert!(reopened.get(&tok).is_none());
+
+        let _ = std::fs::remove_file(&db_file);
+        let _ = std::fs::remove_file(format!("{}-wal", db_str));
+        let _ = std::fs::remove_file(format!("{}-shm", db_str));
     }
 }

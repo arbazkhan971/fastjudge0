@@ -72,14 +72,16 @@ Execute unit-test suite (`execute_test_suite`):
 
 ## 4. Judge0 REST Contract
 - `POST /submissions?base64_encoded=false&fields=*`
-- `POST /submissions/batch?base64_encoded=true` (`{"submissions": [...]}`)
+- `POST /submissions/stream?base64_encoded=false` (real-time SSE `status` and `result` events)
+- `POST /submissions/batch?base64_encoded=true&stop_on_first_failure=false` (`{"submissions": [...]}`)
 - `GET /submissions/{token}?base64_encoded=false&fields=stdout,status,time`
 - `GET /submissions/batch?tokens=t1,t2&base64_encoded=true`
 - `DELETE /submissions/{token}`
-- `GET /languages`, `GET /languages/all`, `GET /languages/{id}`
+- `GET /ui` (built-in HTML playground UI)
+- `GET /languages`, `GET /languages/all`, `GET /languages/{id}` (12 native languages incl. ID `89` Multi-file)
 - `GET /statuses`, `GET /workers`, `GET /metrics`, `GET /metrics/prometheus`, `GET /config_info`, `GET /about`
 
-Supported request fields: `language_id` (int or string), `source_code`, `stdin`, `expected_output`, `compiler_options`, `command_line_arguments`, `cpu_time_limit` (default `5.0`), `cpu_extra_time` (`1.0`), `wall_time_limit` (`10.0`), `memory_limit` (`128000` KB), `stack_limit` (`64000` KB), `max_processes_and_or_threads` (`60`), `max_file_size` (`4096` KB), `redirect_stderr_to_stdout` (`false`).
+Supported request fields: `language_id` (int or string), `source_code`, `additional_files` (base64 ZIP), `files` (`[{"path","content"}]`), `callback_url` (SSRF-validated HTTP PUT webhook), `stdin`, `expected_output`, `compiler_options`, `command_line_arguments`, `cpu_time_limit` (default `5.0`), `cpu_extra_time` (`1.0`), `wall_time_limit` (`10.0`), `memory_limit` (`128000` KB), `stack_limit` (`64000` KB), `max_processes_and_or_threads` (`60`), `max_file_size` (`4096` KB), `redirect_stderr_to_stdout` (`false`).
 
 Status IDs:
 `1` In Queue, `2` Processing, `3` Accepted, `4` Wrong Answer, `5` Time Limit Exceeded, `6` Compilation Error, `7` Runtime Error (SIGSEGV), `8` Runtime Error (SIGXFSZ), `9` Runtime Error (SIGFPE), `10` Runtime Error (SIGABRT), `11` Runtime Error (NZEC), `12` Runtime Error (Other), `13` Internal Error.
@@ -89,6 +91,8 @@ Status IDs:
 - `CACHE_DIR=/dev/shm/fastjudge0-cache`, `CACHE_MAX_ENTRIES=2048`
 - `BATCH_HARNESS_ENABLED=false` (default strict per-case `isolate`; set `true` only for trusted single-program batches)
 - `ISOLATE_CGROUP_MODE=auto` (`auto`, `cg`, or `none`)
-- `TOKEN_TTL_SECS=900`, `MAX_STORED_TOKENS=10000`, `MAX_QUEUE_SIZE=2000`, `MAX_BATCH_SIZE=100`, `MAX_OUTPUT_BYTES=4194304`
+- `TOKEN_DB_PATH=` (optional SQLite WAL database path for durable submission tokens), `TOKEN_TTL_SECS=900`, `MAX_STORED_TOKENS=10000`
+- `ENABLE_CALLBACKS=true`, `ALLOW_PRIVATE_CALLBACKS=false` (SSRF protection blocking metadata, loopback, RFC1918, CGNAT, and DNS rebinding)
+- `MAX_QUEUE_SIZE=2000`, `MAX_BATCH_SIZE=100`, `MAX_OUTPUT_BYTES=4194304`
 - `AUTHN_HEADER=X-Auth-Token`, `AUTHN_TOKEN=`, `AUTHZ_HEADER=X-Auth-User`, `AUTHZ_TOKEN=`
 - `UPSTREAM_JUDGE0_URL=` (optional upstream Judge0 URL for proxying unsupported languages)

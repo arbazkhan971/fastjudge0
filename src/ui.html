@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FastJudge0 Playground</title>
+  <style>
+    :root { --bg:#0b0e14; --panel:#131823; --border:#252f42; --text:#e6edf3; --muted:#8b949e; --accent:#38bdf8; --green:#34d399; --red:#f87171; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 24px 18px 48px; }
+    header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:18px; }
+    .row { display:grid; grid-template-columns: 1.5fr 1fr; gap: 16px; }
+    @media (max-width: 820px) { .row { grid-template-columns: 1fr; } }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; }
+    label { display:block; font-size:0.82rem; color:var(--muted); margin: 10px 0 4px; }
+    select, input, textarea { width:100%; background:#0c1018; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:9px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:0.86rem; }
+    textarea { min-height: 190px; resize: vertical; }
+    textarea.small { min-height: 70px; }
+    button { background:var(--accent); color:#06121c; border:0; border-radius:8px; padding:10px 16px; font-weight:700; cursor:pointer; margin-top:12px; }
+    button:disabled { opacity:0.55; cursor:wait; }
+    pre { background:#0c1018; border:1px solid var(--border); border-radius:8px; padding:10px; overflow:auto; font-size:0.82rem; min-height:64px; margin:6px 0 0; }
+    .pill { display:inline-block; padding:3px 9px; border-radius:999px; font-size:0.78rem; font-weight:600; background:rgba(56,189,248,0.12); color:var(--accent); }
+    .ok { background:rgba(52,211,153,0.16); color:var(--green); }
+    .err { background:rgba(248,113,113,0.16); color:var(--red); }
+    .metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-bottom:16px; }
+    .mval { font-size:1.2rem; font-weight:700; color:var(--green); }
+    .mlbl { font-size:0.75rem; color:var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div><strong>⚡ FastJudge0 Playground</strong> <span class="pill" id="ver">v0.6.0</span></div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input id="tok" type="password" placeholder="Optional X-Auth-Token" style="width:200px;" />
+        <a href="/llms.txt" style="color:var(--accent);font-size:0.85rem;">llms.txt</a>
+        <a href="/openapi.yaml" style="color:var(--accent);font-size:0.85rem;">OpenAPI</a>
+      </div>
+    </header>
+    <div class="metrics">
+      <div class="card"><div class="mval" id="m_subs">-</div><div class="mlbl">Submissions</div></div>
+      <div class="card"><div class="mval" id="m_hits">-</div><div class="mlbl">Compile Cache Hits</div></div>
+      <div class="card"><div class="mval" id="m_wrk">-</div><div class="mlbl">Workers Active / Total</div></div>
+      <div class="card"><div class="mval" id="m_p95">-</div><div class="mlbl">Batch p95 (ms)</div></div>
+    </div>
+    <div class="row">
+      <div class="card">
+        <label for="lang">Language</label>
+        <select id="lang"></select>
+        <label for="src">Source Code</label>
+        <textarea id="src">name = input().strip() or "world"
+print(f"Hello from FastJudge0, {name}!")</textarea>
+        <label for="sin">Stdin</label>
+        <textarea id="sin" class="small">FastJudge0</textarea>
+        <label for="exp">Expected Output (optional)</label>
+        <textarea id="exp" class="small">Hello from FastJudge0, FastJudge0!</textarea>
+        <button id="run">Run via SSE (/submissions/stream)</button>
+      </div>
+      <div class="card">
+        <div>Verdict: <span class="pill" id="st">Idle</span></div>
+        <div style="font-size:0.82rem;color:var(--muted);margin-top:6px;" id="meta">time=- · wall=- · memory=-</div>
+        <label>Stdout</label><pre id="out"></pre>
+        <label>Stderr / Compile Output</label><pre id="err"></pre>
+      </div>
+    </div>
+  </div>
+  <script>
+    const SAMPLES = {
+      46: 'read name\necho "Hello, $name!"',
+      50: '#include <stdio.h>\nint main(){char s[64];scanf("%63s",s);printf("Hello, %s!\\n",s);return 0;}',
+      54: '#include <iostream>\n#include <string>\nint main(){std::string s;std::cin>>s;std::cout<<"Hello, "<<s<<"!\\n";}',
+      60: 'package main\nimport "fmt"\nfunc main(){var s string;fmt.Scan(&s);fmt.Printf("Hello, %s!\\n",s)}',
+      62: 'import java.util.*;public class Main{public static void main(String[]a){System.out.println("Hello, "+new Scanner(System.in).next()+"!");}}',
+      63: 'const s = require("fs").readFileSync(0,"utf8").trim(); console.log(`Hello, ${s}!`);',
+      68: '<?php $s=trim(fgets(STDIN)); echo "Hello, $s!\\n"; ?>',
+      71: 's = input().strip()\nprint(f"Hello, {s}!")',
+      73: 'use std::io::{self,Read};fn main(){let mut s=String::new();io::stdin().read_to_string(&mut s).unwrap();println!("Hello, {}!",s.trim());}',
+      74: 'declare function require(n:string):any;const s:string=require("fs").readFileSync(0,"utf8").trim();console.log(`Hello, ${s}!`);',
+      82: "SELECT 'Hello, FastJudge0!';"
+    };
+    const hdr = () => { const t = document.getElementById('tok').value.trim(); return t ? {'X-Auth-Token': t} : {}; };
+    async function refreshMeta() {
+      try {
+        const l = await fetch('/languages', {headers: hdr()}).then(r => r.ok ? r.json() : []);
+        const sel = document.getElementById('lang');
+        if (sel.options.length === 0 && Array.isArray(l)) {
+          l.filter(x => x.id !== 89).forEach(x => {
+            const o = document.createElement('option');
+            o.value = x.id; o.textContent = `${x.id} — ${x.name}`;
+            if (x.id === 71) o.selected = true;
+            sel.appendChild(o);
+          });
+          sel.onchange = () => { if (SAMPLES[sel.value]) document.getElementById('src').value = SAMPLES[sel.value]; };
+        }
+        const m = await fetch('/metrics', {headers: hdr()}).then(r => r.ok ? r.json() : null);
+        if (m) {
+          document.getElementById('m_subs').textContent = m.total_submissions ?? '-';
+          document.getElementById('m_hits').textContent = m.compile_cache_hits ?? '-';
+          document.getElementById('m_wrk').textContent = `${m.workers_active}/${m.workers_total}`;
+          document.getElementById('m_p95').textContent = m.latency_ms?.p95 ?? '-';
+        }
+      } catch {}
+    }
+    document.getElementById('run').onclick = async () => {
+      const btn = document.getElementById('run');
+      const st = document.getElementById('st');
+      btn.disabled = true; st.className = 'pill'; st.textContent = 'Running...';
+      document.getElementById('out').textContent = ''; document.getElementById('err').textContent = '';
+      try {
+        const exp = document.getElementById('exp').value;
+        const body = {
+          language_id: Number(document.getElementById('lang').value || 71),
+          source_code: document.getElementById('src').value,
+          stdin: document.getElementById('sin').value,
+          ...(exp ? {expected_output: exp} : {})
+        };
+        const resp = await fetch('/submissions/stream?base64_encoded=false', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', ...hdr()},
+          body: JSON.stringify(body)
+        });
+        const txt = await resp.text();
+        const line = txt.split('\n').reverse().find(l => l.startsWith('data: ') && l.includes('"status"'));
+        if (line) {
+          const r = JSON.parse(line.slice(6));
+          st.textContent = `${r.status?.id}: ${r.status?.description}`;
+          st.className = 'pill ' + (r.status?.id === 3 ? 'ok' : 'err');
+          document.getElementById('meta').textContent = `time=${r.time}s · wall=${r.wall_time}s · memory=${r.memory} KB · exit=${r.exit_code}`;
+          document.getElementById('out').textContent = r.stdout || '';
+          document.getElementById('err').textContent = r.compile_output || r.stderr || r.message || '';
+        } else {
+          st.className = 'pill err'; st.textContent = `HTTP ${resp.status}`;
+          document.getElementById('err').textContent = txt;
+        }
+        refreshMeta();
+      } catch (e) {
+        st.className = 'pill err'; st.textContent = 'Error';
+        document.getElementById('err').textContent = String(e);
+      } finally { btn.disabled = false; }
+    };
+    refreshMeta();
+  </script>
+</body>
+</html>

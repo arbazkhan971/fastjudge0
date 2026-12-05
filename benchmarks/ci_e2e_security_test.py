@@ -16,12 +16,16 @@ Covers:
 """
 from __future__ import annotations
 
+import argparse
+import base64
+import io
 import json
 import os
 import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "sdks", "python"))
@@ -216,8 +220,126 @@ def run_all():
     )
     assert summary["all_passed"] and summary["passed"] == 2
 
+    print("[5/5] v0.6.0 Multi-file (ZIP + inline + ID 89), Zip-Slip, SSRF, SSE, /ui, stop_on_first_failure...")
+    # I. Inline files[] with Python import
+    st_mf, res_mf = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 71,
+        "source_code": "import helper_mod\nprint(helper_mod.mul(int(input()), 3))",
+        "stdin": "14\n",
+        "expected_output": "42\n",
+        "files": [{"path": "helper_mod.py", "content": "def mul(a, b):\n    return a * b\n"}],
+    })
+    assert st_mf == 201 and res_mf["status"]["id"] == 3, f"inline files failed: {res_mf}"
+
+    # J. additional_files ZIP (Python + Zip-Slip rejection)
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("pkg/math_ops.py", "VALUE = 7\n")
+    st_z, res_z = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 71,
+        "source_code": "from pkg.math_ops import VALUE\nprint(VALUE * 6)",
+        "expected_output": "42\n",
+        "additional_files": base64.b64encode(zbuf.getvalue()).decode("ascii"),
+    })
+    assert st_z == 201 and res_z["status"]["id"] == 3, f"additional_files zip failed: {res_z}"
+
+    slip_buf = io.BytesIO()
+    with zipfile.ZipFile(slip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("../../etc/evil", "pwn")
+    st_slip, _ = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 71,
+        "source_code": "print(1)",
+        "additional_files": base64.b64encode(slip_buf.getvalue()).decode("ascii"),
+    })
+    assert st_slip == 422, f"Expected 422 for zip-slip, got {st_slip}"
+
+    # K. Judge0 language_id=89 Multi-file compile + run
+    m89 = io.BytesIO()
+    with zipfile.ZipFile(m89, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("compile", "#!/bin/bash\ng++ -O2 main.cpp helper.cpp -o run\n")
+        zf.writestr("helper.cpp", "int answer() { return 42; }\n")
+        zf.writestr("main.cpp", "#include <iostream>\nint answer();\nint main(){std::cout<<answer()<<\"\\n\";}\n")
+    st_89, res_89 = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 89,
+        "additional_files": base64.b64encode(m89.getvalue()).decode("ascii"),
+        "expected_output": "42\n",
+        "cpu_time_limit": 5.0,
+        "wall_time_limit": 10.0,
+        "memory_limit": 256000,
+    }, timeout=30.0)
+    assert st_89 == 201 and res_89["status"]["id"] == 3, f"language_id=89 failed: {res_89}"
+
+    # L. SSRF callback_url blocked
+    st_ssrf, _ = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 71,
+        "source_code": "print(1)",
+        "callback_url": "http://169.254.169.254/latest/meta-data",
+    })
+    assert st_ssrf == 422, f"Expected 422 for metadata callback SSRF, got {st_ssrf}"
+
+    # M. Playground /ui + SSE /submissions/stream + stop_on_first_failure batch
+    with urllib.request.urlopen(f"{BASE}/ui", timeout=5) as r_ui:
+        assert r_ui.status == 200 and "FastJudge0" in r_ui.read().decode("utf-8", "replace")
+
+    sse_req = urllib.request.Request(
+        f"{BASE}/submissions/stream?base64_encoded=false",
+        data=json.dumps({"language_id": 71, "source_code": "print(42)", "expected_output": "42\n"}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-Auth-Token": TOKEN},
+        method="POST",
+    )
+    with urllib.request.urlopen(sse_req, timeout=15) as r_sse:
+        sse_body = r_sse.read().decode("utf-8", "replace")
+        assert "event: status" in sse_body and "event: result" in sse_body and '"id":3' in sse_body, f"Bad SSE: {sse_body}"
+
+    st_stop, stop_res = req("POST", "/submissions/batch?base64_encoded=false&stop_on_first_failure=true", {
+        "submissions": [
+            {"language_id": 71, "source_code": "print(99)", "expected_output": "42\n"},
+            {"language_id": 71, "source_code": "print(42)", "expected_output": "42\n"},
+        ]
+    })
+    assert st_stop == 201 and len(stop_res) == 2
+    assert stop_res[0]["status"]["id"] == 4
+    assert "Skipped" in (stop_res[1].get("message") or ""), f"stop_on_first_failure did not skip: {stop_res}"
+
     print("ALL_CI_E2E_SECURITY_TESTS_PASSED")
 
 
+def write_persist_token(path: str):
+    wait_ready()
+    st, obj = req("POST", "/submissions?base64_encoded=false&wait=false", {
+        "language_id": 71, "source_code": "print(777)", "expected_output": "777\n"
+    })
+    assert st == 201
+    tok = obj["token"]
+    for _ in range(30):
+        _, res = req("GET", f"/submissions/{tok}?base64_encoded=false")
+        if res["status"]["id"] == 3:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("persist token did not settle")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(tok)
+    print(f"WROTE_PERSIST_TOKEN={tok}")
+
+
+def verify_persist_token(path: str):
+    wait_ready()
+    with open(path, "r", encoding="utf-8") as f:
+        tok = f.read().strip()
+    st, res = req("GET", f"/submissions/{tok}?base64_encoded=false")
+    assert st == 200 and res["status"]["id"] == 3 and res["stdout"] == "777\n", f"Token not persisted across restart: {st} {res}"
+    print(f"VERIFIED_PERSIST_TOKEN={tok}")
+
+
 if __name__ == "__main__":
-    run_all()
+    p = argparse.ArgumentParser()
+    p.add_argument("--write-token")
+    p.add_argument("--verify-token")
+    args = p.parse_args()
+    if args.write_token:
+        write_persist_token(args.write_token)
+    elif args.verify_token:
+        verify_persist_token(args.verify_token)
+    else:
+        run_all()

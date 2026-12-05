@@ -54,15 +54,27 @@ pub fn mcp_tools_json() -> serde_json::Value {
     serde_json::json!([
         {
             "name": "execute_code",
-            "description": "Execute untrusted code inside a FastJudge0 Linux isolate sandbox. Native fast language_id values: 46=Bash, 50=C, 54=C++, 60=Go, 62=Java13, 63=NodeJS, 68=PHP, 71=Python3, 73=Rust, 74=TypeScript, 82=SQLite.",
+            "description": "Execute untrusted code inside a FastJudge0 Linux isolate sandbox. Native language_id values: 46=Bash, 50=C, 54=C++, 60=Go, 62=Java, 63=NodeJS, 68=PHP, 71=Python3, 73=Rust, 74=TypeScript, 82=SQLite, 89=Multi-file (ZIP/files).",
             "inputSchema": {
                 "type": "object",
                 "required": ["language_id", "source_code"],
                 "properties": {
-                    "language_id": {"type": "integer", "description": "Judge0 language ID (46=Bash, 50=C, 54=C++, 60=Go, 62=Java13, 63=NodeJS, 68=PHP, 71=Python3, 73=Rust, 74=TypeScript, 82=SQLite)"},
+                    "language_id": {"type": "integer", "description": "Judge0 language ID (46,50,54,60,62,63,68,71,73,74,82,89)"},
                     "source_code": {"type": "string"},
                     "stdin": {"type": "string", "default": ""},
                     "expected_output": {"type": "string"},
+                    "files": {
+                        "type": "array",
+                        "description": "Optional extra workspace files [{path, content}] for multi-file imports or language_id=89",
+                        "items": {
+                            "type": "object",
+                            "required": ["path", "content"],
+                            "properties": {
+                                "path": {"type": "string"},
+                                "content": {"type": "string"}
+                            }
+                        }
+                    },
                     "cpu_time_limit": {"type": "number", "default": 5.0},
                     "wall_time_limit": {"type": "number", "default": 10.0},
                     "redirect_stderr_to_stdout": {"type": "boolean", "default": false}
@@ -217,7 +229,7 @@ async fn call_tool(
 
     if lookup_native_language(lang_id).is_none() {
         return Err(format!(
-            "language_id {} is not in native MCP sandbox set (46,50,54,60,62,63,68,71,73,74,82)",
+            "language_id {} is not in native MCP sandbox set (46,50,54,60,62,63,68,71,73,74,82,89)",
             lang_id
         ));
     }
@@ -225,8 +237,17 @@ async fn call_tool(
     let source_code = args
         .get("source_code")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "missing required string field: source_code".to_string())?
+        .unwrap_or("")
         .to_string();
+    let inline_files: Option<Vec<crate::types::InlineFile>> = args
+        .get("files")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    if source_code.is_empty() && inline_files.as_ref().is_none_or(|f| f.is_empty()) {
+        return Err(
+            "missing required string field: source_code (or files for multi-file execution)"
+                .to_string(),
+        );
+    }
     let cpu = args.get("cpu_time_limit").and_then(|v| v.as_f64());
     let wall = args.get("wall_time_limit").and_then(|v| v.as_f64());
     let redirect = args
@@ -251,6 +272,9 @@ async fn call_tool(
                 .get("expected_output")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
+            additional_files: None,
+            files: inline_files,
+            callback_url: None,
             compiler_options: None,
             command_line_arguments: None,
             cpu_time_limit: cpu,
@@ -293,6 +317,9 @@ async fn call_tool(
                         .get("expected_output")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string()),
+                    additional_files: None,
+                    files: inline_files.clone(),
+                    callback_url: None,
                     compiler_options: None,
                     command_line_arguments: None,
                     cpu_time_limit: cpu,
@@ -317,6 +344,7 @@ async fn call_tool(
             engine.cfg.default_cpu_limit,
             engine.cfg.default_wall_limit,
             engine.cfg.default_memory_kb,
+            engine.cfg.allow_private_callbacks,
         )?;
         native_items.push((i, dec));
     }

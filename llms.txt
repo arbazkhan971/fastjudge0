@@ -1,6 +1,6 @@
 # FastJudge0
 
-> Hardened Rust code execution engine compatible with Judge0 core submission routes (`tokio` + `axum` + Linux `isolate`). Strict per-case isolation by default with host-side FD stdio capture, compile-once refcounted `/dev/shm` caching, Ubuntu 24.04 `:modern` & legacy `judge0:1.13.1` images, and native MCP (`2025-03-26`) at `POST /mcp`.
+> Hardened Rust code execution engine compatible with Judge0 core submission routes (`tokio` + `axum` + Linux `isolate`). Strict per-case isolation by default with host-side FD stdio capture, compile-once refcounted `/dev/shm` caching, multi-file ZIP/`files[]`/ID `89` support, SQLite WAL persistence, SSRF-safe `callback_url` webhooks, SSE streaming (`/submissions/stream`), built-in Playground UI (`/ui`), multi-arch Ubuntu 24.04 `:modern` (`amd64`/`arm64`) & legacy `judge0:1.13.1` images, and native MCP (`2025-03-26`) at `POST /mcp`.
 
 ## Machine-Readable Endpoints (Running Server)
 
@@ -10,6 +10,7 @@
 - OpenAPI 3.1 Schema: `GET /openapi.yaml`
 - Compact LLM Index: `GET /llms.txt`
 - Full Self-Contained LLM Reference: `GET /llms-full.txt`
+- Playground UI & SSE Streaming: `GET /ui`, `POST /submissions/stream`
 - Health / Workers / Metrics: `GET /healthz`, `GET /workers`, `GET /metrics`, `GET /metrics/prometheus`
 
 ## Quickstart
@@ -21,7 +22,7 @@
 - Default Base URL: `http://127.0.0.1:2358`
 - Optional Auth: Header `X-Auth-Token: <AUTHN_TOKEN>` (plus `X-Auth-User: <AUTHZ_TOKEN>` for `DELETE`)
 
-## Native Language IDs (Judge0-compatible, 11 Native Fast Paths)
+## Native Language IDs (Judge0-compatible, 12 Native Fast Paths)
 
 - `46`: Bash (5.0.0)
 - `50`: C (GCC 9.2.0)
@@ -34,6 +35,7 @@
 - `73`: Rust (1.40.0)
 - `74`: TypeScript (3.7.4)
 - `82`: SQL (SQLite 3.27.2)
+- `89`: Multi-file program (`compile` + `run` scripts or compiled ELF binary via `additional_files` / `files[]`)
 - Any other Judge0 language ID (Kotlin, Ruby, C#, Swift, etc.) proxies transparently when `UPSTREAM_JUDGE0_URL` is configured.
 
 ## HTTP Execution & Registry Files

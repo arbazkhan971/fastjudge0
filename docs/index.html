@@ -55,7 +55,7 @@
 <body>
   <div class="wrap">
     <header>
-      <div class="brand">⚡ FastJudge0 <span class="badge">v0.5.0</span></div>
+      <div class="brand">⚡ FastJudge0 <span class="badge">v0.6.0</span></div>
       <nav>
         <a href="https://github.com/arbazkhan971/fastjudge0">GitHub</a>
         <a href="./llms.txt">llms.txt</a>
@@ -69,9 +69,10 @@
     <p class="lead">
       Drop-in code execution engine compatible with Judge0 core submission routes. Replaces Rails + Postgres + Resque
       with an async Rust server using Linux <code>isolate</code>, strict per-case sandboxing by default, host-side FD
-      stdio capture (immune to symlink/FIFO/<code>/dev/zero</code> attacks), compile-once <code>/dev/shm</code> caching,
-      and native MCP (<code>2025-03-26</code>) + OpenMetrics telemetry. Available in both Judge0 1.13.1 legacy and
-      Ubuntu 24.04 + <code>ioi/isolate</code> 2.x (<code>:modern</code>) container images.
+      stdio capture (immune to symlink/FIFO/<code>/dev/zero</code> attacks), multi-file ZIP/<code>files[]</code>/ID <code>89</code>,
+      embedded SQLite WAL persistence, SSRF-safe webhooks, SSE streaming (<code>/submissions/stream</code>), built-in
+      Playground UI (<code>/ui</code>), and native MCP (<code>2025-03-26</code>) + OpenMetrics telemetry. Available in both
+      Judge0 1.13.1 legacy and multi-arch Ubuntu 24.04 + <code>ioi/isolate</code> 2.x (<code>:modern</code>) container images.
     </p>
 
     <div class="cta">
@@ -86,16 +87,16 @@
         <div class="stat-lbl">Dedicated isolate box + background <code>--cleanup &amp;&amp; --init</code> per case</div>
       </div>
       <div class="card">
-        <div class="stat-val">11 Native Routes</div>
-        <div class="stat-lbl">Bash, C, C++, Go, Java, JS, PHP, Python, Rust, TS, SQLite</div>
+        <div class="stat-val">12 Native Routes</div>
+        <div class="stat-lbl">Bash, C, C++ (PCH), Go, Java, JS, PHP, Python, Rust, TS, SQLite, Multi-file (89)</div>
       </div>
       <div class="card">
-        <div class="stat-val">Host-FD I/O</div>
-        <div class="stat-lbl">Stdio captured outside <code>/box</code>; symlinks &amp; FIFOs blocked via <code>O_NOFOLLOW</code></div>
+        <div class="stat-val">Durable + Real-Time</div>
+        <div class="stat-lbl">SQLite WAL tokens across restarts, SSE streaming, built-in <code>/ui</code> &amp; SSRF-safe callbacks</div>
       </div>
       <div class="card">
         <div class="stat-val">CI E2E + Attack Gate</div>
-        <div class="stat-lbl">Every release boots &amp; verifies all 11 languages + 7 exploit probes</div>
+        <div class="stat-lbl">Every release verifies all 12 routes, multi-file ZIP, SSRF/Zip-Slip, restart &amp; 7 exploit probes</div>
       </div>
     </div>
 

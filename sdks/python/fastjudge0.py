@@ -24,6 +24,7 @@ NATIVE_LANGUAGES: Dict[str, int] = {
     "rust": 73,
     "typescript": 74,
     "sql": 82,
+    "multi_file": 89,
 }
 
 

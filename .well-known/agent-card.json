@@ -1,29 +1,31 @@
 {
   "name": "FastJudge0",
-  "description": "Hardened Judge0-compatible code execution engine in Rust with strict per-case isolate sandboxing by default, host-side FD capture, and 11 native languages.",
+  "description": "Hardened Judge0-compatible code execution engine in Rust with strict per-case isolate sandboxing, host-side FD capture, 12 native languages (incl. ID 89 multi-file), SQLite WAL persistence, SSRF-safe webhooks, SSE streaming, and Playground UI.",
   "url": "https://arbazkhan971.github.io/fastjudge0/",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "documentationUrl": "https://arbazkhan971.github.io/fastjudge0/llms-full.txt",
   "capabilities": {
-    "streaming": false,
-    "pushNotifications": false,
-    "stateTransitionHistory": false
+    "streaming": true,
+    "pushNotifications": true,
+    "stateTransitionHistory": true
   },
   "interfaces": {
     "mcp_streamable_http": "/mcp",
+    "sse_stream": "/submissions/stream",
+    "playground_ui": "/ui",
     "openapi": "/openapi.yaml",
     "llms_txt": "/llms.txt",
     "llms_full_txt": "/llms-full.txt",
     "judge0_rest": "/submissions/batch"
   },
   "defaultInputModes": ["application/json"],
-  "defaultOutputModes": ["application/json"],
+  "defaultOutputModes": ["application/json", "text/event-stream"],
   "skills": [
     {
       "id": "execute_code",
       "name": "Execute Untrusted Code",
-      "description": "Compile and run Bash, C, C++, Go, Java, Node.js, PHP, Python, Rust, TypeScript, or SQLite inside an isolate --cg sandbox with optional expected_output check.",
-      "tags": ["sandbox", "code-execution", "python", "java", "cpp", "go", "rust", "typescript", "judge0"]
+      "description": "Compile and run Bash, C, C++, Go, Java, Node.js, PHP, Python, Rust, TypeScript, SQLite, or Multi-file (ID 89) inside an isolate sandbox with optional additional_files/files[] and expected_output check.",
+      "tags": ["sandbox", "code-execution", "multi-file", "python", "java", "cpp", "go", "rust", "typescript", "judge0"]
     },
     {
       "id": "execute_test_suite",

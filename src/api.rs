@@ -1,4 +1,5 @@
 use crate::cache::TokenStore;
+use crate::callbacks::spawn_callback_delivery;
 use crate::languages::{lookup_native_language, native_languages_json};
 use crate::mcp::handle_mcp_http;
 use crate::metrics::Metrics;
@@ -96,6 +97,7 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
         .route("/submissions/batch/", get(get_batch).post(submit_batch))
         .route("/submissions", post(submit_single))
         .route("/submissions/", post(submit_single))
+        .route("/submissions/stream", post(submit_stream))
         .route("/submissions/:token", get(get_single).delete(delete_single))
         .route("/languages", get(list_languages))
         .route("/languages/", get(list_languages))
@@ -114,6 +116,7 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
 
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/ui", get(serve_ui))
         .route("/llms.txt", get(serve_llms_txt))
         .route("/llms-full.txt", get(serve_llms_full_txt))
         .route("/openapi.yaml", get(serve_openapi_yaml))
@@ -122,6 +125,13 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
         .merge(protected)
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .with_state(engine)
+}
+
+async fn serve_ui() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        include_str!("ui.html"),
+    )
 }
 
 async fn serve_llms_txt() -> impl IntoResponse {
@@ -354,6 +364,7 @@ async fn submit_single(
         engine.cfg.default_cpu_limit,
         engine.cfg.default_wall_limit,
         engine.cfg.default_memory_kb,
+        engine.cfg.allow_private_callbacks,
     ) {
         Ok(d) => d,
         Err(e) => {
@@ -365,6 +376,7 @@ async fn submit_single(
         }
     };
 
+    let cb_url = decoded.callback_url.clone();
     engine
         .metrics
         .total_submissions
@@ -393,6 +405,7 @@ async fn submit_single(
 
         let eng = Arc::clone(&engine);
         let tok_c = tok.clone();
+        let fields_owned = q.fields.clone();
         tokio::spawn(async move {
             let _g = guard;
             let t0 = Instant::now();
@@ -401,7 +414,17 @@ async fn submit_single(
                 .await;
             if let Some(mut res) = slots[0].take() {
                 res.token = tok_c;
-                eng.tokens.put(res);
+                eng.tokens.put(res.clone());
+                if eng.cfg.enable_callbacks {
+                    if let Some(url) = cb_url {
+                        spawn_callback_delivery(
+                            eng.http.clone(),
+                            url,
+                            res.to_wire_value(true, fields_owned.as_deref()),
+                            eng.cfg.allow_private_callbacks,
+                        );
+                    }
+                }
             }
             eng.metrics
                 .record_batch_latency_ms(t0.elapsed().as_secs_f64() * 1000.0);
@@ -422,11 +445,134 @@ async fn submit_single(
         .record_batch_latency_ms(t0.elapsed().as_secs_f64() * 1000.0);
 
     let res = slots[0].take().unwrap();
+    if engine.cfg.enable_callbacks {
+        if let Some(url) = cb_url {
+            spawn_callback_delivery(
+                engine.http.clone(),
+                url,
+                res.to_wire_value(true, q.fields.as_deref()),
+                engine.cfg.allow_private_callbacks,
+            );
+        }
+    }
     (
         StatusCode::CREATED,
         Json(res.to_wire_value(b64, q.fields.as_deref())),
     )
         .into_response()
+}
+
+async fn submit_stream(
+    State(engine): State<Arc<Engine>>,
+    Query(q): Query<QueryOpts>,
+    Json(req_body): Json<SubmissionRequest>,
+) -> Response {
+    if lookup_native_language(req_body.language_id).is_none() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": "streaming is supported for native languages only"})),
+        )
+            .into_response();
+    }
+    let Ok(permit) = engine.admission_sem.clone().try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "queue is full"})),
+        )
+            .into_response();
+    };
+    let guard = InFlightGuard::new(Arc::clone(&engine.metrics), permit);
+    let b64 = q.base64_encoded.unwrap_or(false);
+    let decoded = match req_body.decode(
+        b64,
+        engine.cfg.default_cpu_limit,
+        engine.cfg.default_wall_limit,
+        engine.cfg.default_memory_kb,
+        engine.cfg.allow_private_callbacks,
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({"error": e})),
+            )
+                .into_response();
+        }
+    };
+
+    engine
+        .metrics
+        .total_submissions
+        .fetch_add(1, Ordering::Relaxed);
+    engine.metrics.total_batches.fetch_add(1, Ordering::Relaxed);
+
+    let stream = async_stream_single(engine, guard, decoded, b64, q.fields);
+    (
+        [
+            (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+struct RecvStream(tokio::sync::mpsc::Receiver<Result<String, std::convert::Infallible>>);
+
+impl futures_core::Stream for RecvStream {
+    type Item = Result<String, std::convert::Infallible>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+fn async_stream_single(
+    engine: Arc<Engine>,
+    guard: InFlightGuard,
+    decoded: crate::types::DecodedSubmission,
+    b64: bool,
+    fields: Option<String>,
+) -> impl futures_core::Stream<Item = Result<String, std::convert::Infallible>> {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<String, std::convert::Infallible>>(4);
+    tokio::spawn(async move {
+        let _g = guard;
+        let _ = tx
+            .send(Ok(
+                "event: status\ndata: {\"phase\":\"running\"}\n\n".to_string()
+            ))
+            .await;
+        let t0 = Instant::now();
+        let cb_url = decoded.callback_url.clone();
+        let mut slots: Vec<Option<InternalResult>> = vec![None];
+        engine
+            .execute_native_batch(&[(0, decoded)], &mut slots, false)
+            .await;
+        engine
+            .metrics
+            .record_batch_latency_ms(t0.elapsed().as_secs_f64() * 1000.0);
+        if let Some(res) = slots[0].take() {
+            let wire = res.to_wire_value(b64, fields.as_deref());
+            if engine.cfg.enable_callbacks {
+                if let Some(url) = cb_url {
+                    spawn_callback_delivery(
+                        engine.http.clone(),
+                        url,
+                        res.to_wire_value(true, fields.as_deref()),
+                        engine.cfg.allow_private_callbacks,
+                    );
+                }
+            }
+            let payload = serde_json::to_string(&wire).unwrap_or_else(|_| "{}".to_string());
+            let _ = tx
+                .send(Ok(format!("event: result\ndata: {}\n\n", payload)))
+                .await;
+        }
+    });
+    RecvStream(rx)
 }
 
 async fn submit_batch(
@@ -476,6 +622,7 @@ async fn submit_batch(
                 engine.cfg.default_cpu_limit,
                 engine.cfg.default_wall_limit,
                 engine.cfg.default_memory_kb,
+                engine.cfg.allow_private_callbacks,
             ) {
                 Ok(dec) => native_items.push((idx, dec)),
                 Err(e) => {
@@ -491,6 +638,13 @@ async fn submit_batch(
         }
     }
 
+    let mut native_callbacks: HashMap<usize, String> = HashMap::new();
+    for (orig_idx, dec) in &native_items {
+        if let Some(url) = &dec.callback_url {
+            native_callbacks.insert(*orig_idx, url.clone());
+        }
+    }
+
     let mut slots: Vec<Option<InternalResult>> = vec![None; total];
     let mut wire_slots: Vec<Option<serde_json::Value>> = vec![None; total];
     let fields_opt = q.fields.as_deref();
@@ -501,7 +655,19 @@ async fn submit_batch(
             .execute_native_batch(&native_items, &mut slots, stop_early)
             .await;
         for (i, s) in slots.into_iter().enumerate() {
-            wire_slots[i] = s.map(|r| r.to_wire_value(b64, fields_opt));
+            if let Some(r) = s {
+                if engine.cfg.enable_callbacks {
+                    if let Some(url) = native_callbacks.remove(&i) {
+                        spawn_callback_delivery(
+                            engine.http.clone(),
+                            url,
+                            r.to_wire_value(true, fields_opt),
+                            engine.cfg.allow_private_callbacks,
+                        );
+                    }
+                }
+                wire_slots[i] = Some(r.to_wire_value(b64, fields_opt));
+            }
         }
     } else {
         let up_fut = proxy_batch_submit(&engine, b64, &headers, &upstream_items);
@@ -511,6 +677,16 @@ async fn submit_batch(
         );
         for (i, s) in slots.into_iter().enumerate() {
             if let Some(r) = s {
+                if engine.cfg.enable_callbacks {
+                    if let Some(url) = native_callbacks.remove(&i) {
+                        spawn_callback_delivery(
+                            engine.http.clone(),
+                            url,
+                            r.to_wire_value(true, fields_opt),
+                            engine.cfg.allow_private_callbacks,
+                        );
+                    }
+                }
                 wire_slots[i] = Some(r.to_wire_value(b64, fields_opt));
             }
         }
@@ -882,6 +1058,9 @@ mod tests {
                 cache_max_bytes: 16 * 1024 * 1024,
                 token_ttl_secs: 60,
                 max_stored_tokens: 1000,
+                token_db_path: None,
+                enable_callbacks: false,
+                allow_private_callbacks: false,
                 authn_header: "X-Auth-Token".into(),
                 authn_token: auth_tok.into(),
                 authz_header: "X-Auth-User".into(),
@@ -902,7 +1081,7 @@ mod tests {
                 16,
                 16 * 1024 * 1024,
             )),
-            tokens: Arc::new(TokenStore::new(60, 1000)),
+            tokens: Arc::new(TokenStore::new(60, 1000, None)),
             metrics,
             admission_sem: Arc::new(Semaphore::new(max_queue)),
             http: reqwest::Client::new(),
@@ -950,7 +1129,40 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(langs.len(), 11);
+        assert_eq!(langs.len(), 12);
+
+        // /ui Playground serves HTML without auth
+        let ui = client.get(format!("{}/ui", base)).send().await.unwrap();
+        assert_eq!(ui.status(), 200);
+        assert!(ui.text().await.unwrap().contains("FastJudge0 Playground"));
+
+        // Callback SSRF rejected (422)
+        let ssrf = client
+            .post(format!("{}/submissions", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({
+                "language_id": 71,
+                "source_code": "print(1)",
+                "callback_url": "http://169.254.169.254/latest/meta-data/"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ssrf.status(), 422);
+
+        // Inline files path traversal rejected (422)
+        let bad_file = client
+            .post(format!("{}/submissions", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({
+                "language_id": 71,
+                "source_code": "print(1)",
+                "files": [{"path": "../../etc/evil", "content": "x"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_file.status(), 422);
 
         // Batch size cap (> max_batch=3 => 422)
         let too_many = client
@@ -1080,5 +1292,56 @@ mod tests {
             .unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(init["result"]["serverInfo"]["name"], "fastjudge0");
+
+        // Built-in playground UI
+        let ui = client.get(format!("{}/ui", base)).send().await.unwrap();
+        assert_eq!(ui.status(), 200);
+        assert!(ui.text().await.unwrap().contains("FastJudge0"));
+
+        // SSE streaming auth & non-native language guard
+        let unauth_stream = client
+            .post(format!("{}/submissions/stream", base))
+            .json(&serde_json::json!({"language_id": 71, "source_code": "print(1)"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_stream.status(), 401);
+
+        let non_native_stream = client
+            .post(format!("{}/submissions/stream", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({"language_id": 43, "source_code": "plain"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(non_native_stream.status(), 422);
+
+        // SSRF callback URL rejected on submission decode
+        let ssrf = client
+            .post(format!("{}/submissions", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({
+                "language_id": 71,
+                "source_code": "print(1)",
+                "callback_url": "http://169.254.169.254/latest/meta-data"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ssrf.status(), 422);
+
+        // Inline files path traversal rejected on submission decode
+        let traversal = client
+            .post(format!("{}/submissions", base))
+            .header("X-Auth-Token", "secret123")
+            .json(&serde_json::json!({
+                "language_id": 71,
+                "source_code": "print(1)",
+                "files": [{"path": "../../etc/passwd", "content": "x"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(traversal.status(), 422);
     }
 }

@@ -1,3 +1,6 @@
+use crate::archive::{
+    extract_additional_files_safe, fingerprint_multi_files, write_inline_files_safe,
+};
 use crate::cache::{
     copy_dir_regular_files_safe, ArtifactDir, CompileArtifact, CompileCache, TokenStore,
 };
@@ -77,6 +80,8 @@ fn uniform_batch_limits(subs: &[DecodedSubmission]) -> bool {
     let first = &subs[0];
     subs.iter().all(|s| {
         s.command_line_arguments.trim().is_empty()
+            && s.additional_files_zip.is_none()
+            && s.inline_files.is_empty()
             && (s.cpu_time_limit - first.cpu_time_limit).abs() < 1e-6
             && (s.cpu_extra_time - first.cpu_extra_time).abs() < 1e-6
             && (s.wall_time_limit - first.wall_time_limit).abs() < 1e-6
@@ -177,11 +182,14 @@ impl Engine {
         let tc = toolchains();
 
         let compiled_art: Option<Arc<CompileArtifact>> = if spec.is_compiled {
+            let files_fp =
+                fingerprint_multi_files(first.additional_files_zip.as_deref(), &first.inline_files);
             let ckey = CompileCache::key_for(
                 &tc.fingerprint,
                 spec.id,
                 &first.source_code,
                 &first.compiler_options,
+                &files_fp,
             );
             let cache_res = self
                 .compile_cache
@@ -251,6 +259,9 @@ impl Engine {
             && subs.len() >= 2
             && supports_harness
             && uniform_batch_limits(subs)
+            && !subs
+                .iter()
+                .any(|s| s.additional_files_zip.is_some() || !s.inline_files.is_empty())
         {
             if let Some(batch_results) = self
                 .try_run_harness_batch(spec, subs, compiled_art.as_ref(), &created_at)
@@ -323,10 +334,19 @@ impl Engine {
         let mut lease = self.pool.acquire().await?;
         let box_dir = &lease.box_dir;
 
-        let src_path = box_dir.join(spec.source_file);
-        fs::write(&src_path, sub.source_code.as_bytes())
-            .map_err(|e| format!("write source: {}", e))?;
-        let _ = fs::set_permissions(&src_path, fs::Permissions::from_mode(0o644));
+        if let Some(zip_bytes) = sub.additional_files_zip.as_deref() {
+            extract_additional_files_safe(zip_bytes, box_dir)?;
+        }
+        if !sub.inline_files.is_empty() {
+            write_inline_files_safe(&sub.inline_files, box_dir)?;
+        }
+
+        if !spec.source_file.is_empty() {
+            let src_path = box_dir.join(spec.source_file);
+            fs::write(&src_path, sub.source_code.as_bytes())
+                .map_err(|e| format!("write source: {}", e))?;
+            let _ = fs::set_permissions(&src_path, fs::Permissions::from_mode(0o644));
+        }
 
         let tc = toolchains();
         let owned_argv: Vec<String> = match spec.kind {
@@ -806,6 +826,17 @@ impl Engine {
         };
         let box_dir = &lease.box_dir;
 
+        if let Some(zip_bytes) = sub.additional_files_zip.as_deref() {
+            if let Err(e) = extract_additional_files_safe(zip_bytes, box_dir) {
+                return self.internal_error(spec.id, &e);
+            }
+        }
+        if !sub.inline_files.is_empty() {
+            if let Err(e) = write_inline_files_safe(&sub.inline_files, box_dir) {
+                return self.internal_error(spec.id, &e);
+            }
+        }
+
         if let Some(art) = compiled_art {
             let CompileArtifact::Success { dir } = &**art else {
                 return self.internal_error(spec.id, "invalid compile artifact");
@@ -819,12 +850,87 @@ impl Engine {
                         fs::set_permissions(box_dir.join(bin), fs::Permissions::from_mode(0o755));
                 }
             }
-        } else {
+        } else if !spec.source_file.is_empty() {
             let src_path = box_dir.join(spec.source_file);
             if let Err(e) = fs::write(&src_path, sub.source_code.as_bytes()) {
                 return self.internal_error(spec.id, &format!("write source: {}", e));
             }
             let _ = fs::set_permissions(&src_path, fs::Permissions::from_mode(0o644));
+        }
+
+        if spec.kind == NativeKind::MultiFile {
+            let compile_script = box_dir.join("compile");
+            if compile_script.exists() {
+                let comp_argv = [tc.bash, "compile"];
+                let (cmeta, cout_b, cerr_b) = match run_isolate(IsolateRunOpts {
+                    box_id: lease.box_id,
+                    use_cg: lease.use_cg,
+                    cpu_time_s: 15.0,
+                    cpu_extra_time_s: 1.0,
+                    wall_time_s: 20.0,
+                    memory_kb: 512_000,
+                    stack_kb: 64_000,
+                    max_procs: 80,
+                    max_file_size_kb: 32_768,
+                    max_output_bytes: 262_144,
+                    allow_fcntl_locks: true,
+                    stdin_bytes: &[],
+                    redirect_stderr_to_stdout: false,
+                    extra_env: &[
+                        ("LD_LIBRARY_PATH", tc.ld_library_path),
+                        ("GOCACHE", "/tmp/.cache/go-build"),
+                        ("GOPATH", "/tmp/go"),
+                    ],
+                    argv: &comp_argv,
+                })
+                .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        lease.quarantined = true;
+                        return self.internal_error(spec.id, &e);
+                    }
+                };
+                if cmeta.status.as_deref() == Some("XX") {
+                    lease.quarantined = true;
+                    return self.internal_error(
+                        spec.id,
+                        "isolate internal error during multi-file compile",
+                    );
+                }
+                if cmeta.exit_code != Some(0) || cmeta.status.is_some() {
+                    let mut combined = String::from_utf8_lossy(&cout_b).into_owned();
+                    let err_txt = String::from_utf8_lossy(&cerr_b);
+                    if !err_txt.is_empty() {
+                        if !combined.is_empty() {
+                            combined.push('\n');
+                        }
+                        combined.push_str(&err_txt);
+                    }
+                    return InternalResult {
+                        token: TokenStore::new_token(),
+                        language_id: spec.id,
+                        status: Judge0Status::COMPILATION_ERROR,
+                        stdout: None,
+                        stderr: None,
+                        compile_output: Some(combined),
+                        message: cmeta.message,
+                        time: None,
+                        wall_time: None,
+                        memory: None,
+                        exit_code: cmeta.exit_code,
+                        exit_signal: cmeta.exit_sig,
+                        created_at: created_at.to_string(),
+                        finished_at: utc_now_iso(),
+                    };
+                }
+            }
+            if !box_dir.join("run").exists() {
+                return self.internal_error(
+                    spec.id,
+                    "Multi-file program (language_id=89) requires a 'run' file inside additional_files or files",
+                );
+            }
         }
 
         let cmd_args: Vec<String> = sub
@@ -883,6 +989,22 @@ impl Engine {
             NativeKind::Sql => {
                 let _ = fs::remove_file(box_dir.join("db.sqlite"));
                 (vec![tc.sqlite3.to_string(), "db.sqlite".to_string()], true)
+            }
+            NativeKind::MultiFile => {
+                let run_path = box_dir.join("run");
+                let _ = fs::set_permissions(&run_path, fs::Permissions::from_mode(0o755));
+                let mut head = [0u8; 4];
+                let direct_exec = fs::File::open(&run_path)
+                    .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+                    .map(|n| (n == 4 && &head == b"\x7fELF") || (n >= 2 && &head[..2] == b"#!"))
+                    .unwrap_or(false);
+                let mut v = if direct_exec {
+                    vec!["./run".to_string()]
+                } else {
+                    vec![tc.bash.to_string(), "run".to_string()]
+                };
+                v.extend(cmd_args);
+                (v, false)
             }
         };
 

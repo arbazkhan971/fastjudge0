@@ -11,6 +11,9 @@ pub struct Config {
     pub cache_max_bytes: u64,
     pub token_ttl_secs: u64,
     pub max_stored_tokens: usize,
+    pub token_db_path: Option<String>,
+    pub enable_callbacks: bool,
+    pub allow_private_callbacks: bool,
     pub authn_header: String,
     pub authn_token: String,
     pub authz_header: String,
@@ -78,6 +81,12 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(10_000),
+            token_db_path: env::var("TOKEN_DB_PATH")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            enable_callbacks: env_bool("ENABLE_CALLBACKS", true),
+            allow_private_callbacks: env_bool("ALLOW_PRIVATE_CALLBACKS", false),
             authn_header: env::var("AUTHN_HEADER").unwrap_or_else(|_| "X-Auth-Token".to_string()),
             authn_token: env::var("AUTHN_TOKEN").unwrap_or_default(),
             authz_header: env::var("AUTHZ_HEADER").unwrap_or_else(|_| "X-Auth-User".to_string()),

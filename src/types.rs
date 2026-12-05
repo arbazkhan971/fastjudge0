@@ -3,7 +3,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Judge0Status(pub u16);
 
 impl Judge0Status {
@@ -281,6 +281,12 @@ where
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct InlineFile {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SubmissionRequest {
     #[serde(deserialize_with = "de_u32_flexible")]
     pub language_id: u32,
@@ -290,6 +296,12 @@ pub struct SubmissionRequest {
     pub stdin: Option<String>,
     #[serde(default)]
     pub expected_output: Option<String>,
+    #[serde(default)]
+    pub additional_files: Option<String>,
+    #[serde(default)]
+    pub files: Option<Vec<InlineFile>>,
+    #[serde(default)]
+    pub callback_url: Option<String>,
     #[serde(default)]
     pub compiler_options: Option<String>,
     #[serde(default)]
@@ -320,6 +332,9 @@ pub struct DecodedSubmission {
     pub source_code: String,
     pub stdin_bytes: Vec<u8>,
     pub expected_output_bytes: Option<Vec<u8>>,
+    pub additional_files_zip: Option<Vec<u8>>,
+    pub inline_files: Vec<InlineFile>,
+    pub callback_url: Option<String>,
     pub compiler_options: String,
     pub command_line_arguments: String,
     pub cpu_time_limit: f64,
@@ -378,18 +393,8 @@ impl SubmissionRequest {
         default_cpu: f64,
         default_wall: f64,
         default_mem_kb: u64,
+        allow_private_callbacks: bool,
     ) -> Result<DecodedSubmission, String> {
-        // Reject unsupported Judge0 options explicitly on native routes instead of silently ignoring them.
-        if self
-            .extra
-            .get("additional_files")
-            .is_some_and(|v| !v.is_null())
-        {
-            return Err(
-                "additional_files is not supported natively yet; set UPSTREAM_JUDGE0_URL or omit"
-                    .into(),
-            );
-        }
         if self
             .extra
             .get("enable_network")
@@ -397,6 +402,70 @@ impl SubmissionRequest {
             .unwrap_or(false)
         {
             return Err("enable_network=true is disabled on native sandboxes for isolation".into());
+        }
+
+        let callback_url = match self.callback_url.as_deref().map(str::trim) {
+            Some(u) if !u.is_empty() => {
+                let _ = crate::callbacks::validate_callback_url(u, allow_private_callbacks)?;
+                Some(u.to_string())
+            }
+            _ => None,
+        };
+
+        let additional_files_zip = match self.additional_files.as_deref() {
+            Some(s) if !s.trim().is_empty() => {
+                let z = decode_b64_bytes_opt(Some(s), true)?.unwrap_or_default();
+                if z.len() > crate::archive::MAX_ZIP_COMPRESSED_BYTES {
+                    return Err("additional_files exceeds 8 MiB compressed limit".into());
+                }
+                let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&z))
+                    .map_err(|e| format!("invalid additional_files zip: {}", e))?;
+                if archive.len() > crate::archive::MAX_ZIP_FILES {
+                    return Err("additional_files exceeds max entry count".into());
+                }
+                for i in 0..archive.len() {
+                    let entry = archive
+                        .by_index(i)
+                        .map_err(|e| format!("invalid additional_files zip entry {}: {}", i, e))?;
+                    if entry.is_symlink() {
+                        return Err(format!(
+                            "symlinks blocked in additional_files: '{}'",
+                            entry.name()
+                        ));
+                    }
+                    if let Some(mode) = entry.unix_mode() {
+                        if (mode & 0o170000) == 0o120000 {
+                            return Err(format!(
+                                "symlink mode blocked in additional_files: '{}'",
+                                entry.name()
+                            ));
+                        }
+                    }
+                    let Some(enclosed) = entry.enclosed_name() else {
+                        return Err(format!(
+                            "unsafe path '{}' in additional_files",
+                            entry.name()
+                        ));
+                    };
+                    let _ = crate::archive::sanitize_relative_path(&enclosed.to_string_lossy())
+                        .map_err(|e| {
+                            format!("unsafe path '{}' in additional_files: {}", entry.name(), e)
+                        })?;
+                }
+                Some(z)
+            }
+            _ => None,
+        };
+
+        let inline_files = self.files.clone().unwrap_or_default();
+        if inline_files.len() > crate::archive::MAX_ZIP_FILES {
+            return Err(format!(
+                "inline files exceed max count ({})",
+                crate::archive::MAX_ZIP_FILES
+            ));
+        }
+        for f in &inline_files {
+            let _ = crate::archive::sanitize_relative_path(&f.path)?;
         }
 
         let source_code = decode_b64_opt(self.source_code.as_deref(), b64)?.unwrap_or_default();
@@ -417,6 +486,9 @@ impl SubmissionRequest {
             source_code,
             stdin_bytes,
             expected_output_bytes,
+            additional_files_zip,
+            inline_files,
+            callback_url,
             compiler_options: self.compiler_options.clone().unwrap_or_default(),
             command_line_arguments: self.command_line_arguments.clone().unwrap_or_default(),
             cpu_time_limit: validate_f(
@@ -466,7 +538,7 @@ pub fn apply_redirect_stderr_bytes(
 }
 
 /// Stored with lossless byte vectors for stdio streams so base64 binary round-trips cleanly.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InternalResult {
     pub token: String,
     pub language_id: u32,
@@ -682,7 +754,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(req_str.language_id, 62);
-        let dec = req_str.decode(true, 5.0, 10.0, 128_000).unwrap();
+        let dec = req_str.decode(true, 5.0, 10.0, 128_000, false).unwrap();
         assert!((dec.cpu_extra_time - 0.5).abs() < 1e-6);
         assert_eq!(dec.stack_limit_kb, 32_000);
         assert_eq!(dec.max_procs, 32);
