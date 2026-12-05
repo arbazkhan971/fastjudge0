@@ -328,7 +328,7 @@ impl TokenStore {
         }
     }
 
-    pub async fn put(&self, result: InternalResult) {
+    pub async fn put_checked(&self, result: InternalResult) -> Result<(), String> {
         let _guard = self.op_mu.lock().await;
         let now = unix_now_secs();
         let exp = now + self.ttl.as_secs() as i64;
@@ -340,67 +340,99 @@ impl TokenStore {
         if let Some(db) = &self.db {
             let db_c = Arc::clone(db);
             let res_c = result.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Ok(payload) = serde_json::to_vec(&res_c) {
-                    if let Ok(conn) = db_c.lock() {
-                        if let Err(e) = conn.execute(
-                            "INSERT OR REPLACE INTO submissions (token, payload, expires_at) VALUES (?1, ?2, ?3)",
-                            params![res_c.token, payload, exp],
-                        ) {
-                            warn!("SQLite TokenStore put error: {}", e);
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let payload =
+                    serde_json::to_vec(&res_c).map_err(|e| format!("serialize token: {}", e))?;
+                let mut last_err = String::new();
+                for (i, delay_ms) in [0u64, 15, 50].iter().enumerate() {
+                    if *delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(*delay_ms));
+                    }
+                    let conn = db_c
+                        .lock()
+                        .map_err(|_| "token store mutex poisoned".to_string())?;
+                    match conn.execute(
+                        "INSERT OR REPLACE INTO submissions (token, payload, expires_at) VALUES (?1, ?2, ?3)",
+                        params![res_c.token, payload, exp],
+                    ) {
+                        Ok(_) => return Ok(()),
+                        Err(e) => {
+                            last_err = e.to_string();
+                            warn!("SQLite TokenStore put attempt {} error: {}", i + 1, e);
                         }
                     }
                 }
+                Err(format!("SQLite TokenStore put failed: {}", last_err))
             })
-            .await;
+            .await
+            .map_err(|e| format!("token store task join error: {}", e))??;
         }
         if is_pending {
             self.pending.insert(result.token.clone(), (exp, result));
         } else {
-            self.pending.remove(&result.token);
-            self.items.insert(result.token.clone(), (exp, result));
+            let tok = result.token.clone();
+            self.items.insert(tok.clone(), (exp, result));
+            self.pending.remove(&tok);
+        }
+        Ok(())
+    }
+
+    pub async fn put(&self, result: InternalResult) {
+        if let Err(e) = self.put_checked(result).await {
+            warn!("{}", e);
         }
     }
 
     /// Update an existing pending submission only if it was not concurrently deleted.
+    /// Inserts into `items` BEFORE removing from `pending` so memory-only `get()` never hits a false 404.
     pub async fn complete_pending(&self, result: InternalResult) {
         let _guard = self.op_mu.lock().await;
         let now = unix_now_secs();
         let exp = now + self.ttl.as_secs() as i64;
+        let tok = result.token.clone();
 
-        let was_in_mem =
-            self.pending.remove(&result.token).is_some() || self.items.contains_key(&result.token);
+        let was_in_mem = self.pending.contains_key(&tok) || self.items.contains_key(&tok);
         let exists = if let Some(db) = &self.db {
             let db_c = Arc::clone(db);
             let res_c = result.clone();
             tokio::task::spawn_blocking(move || -> bool {
                 let Ok(payload) = serde_json::to_vec(&res_c) else {
-                    return false;
+                    return was_in_mem;
                 };
-                let Ok(conn) = db_c.lock() else {
-                    return false;
-                };
-                match conn.execute(
-                    "UPDATE submissions SET payload = ?1, expires_at = ?2 WHERE token = ?3",
-                    params![payload, exp, res_c.token],
-                ) {
-                    Ok(rows) => rows > 0,
-                    Err(e) => {
-                        warn!("SQLite TokenStore complete_pending error: {}", e);
-                        false
+                for (i, delay_ms) in [0u64, 15, 50].iter().enumerate() {
+                    if *delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(*delay_ms));
+                    }
+                    let Ok(conn) = db_c.lock() else {
+                        return was_in_mem;
+                    };
+                    match conn.execute(
+                        "UPDATE submissions SET payload = ?1, expires_at = ?2 WHERE token = ?3",
+                        params![payload, exp, res_c.token],
+                    ) {
+                        Ok(rows) => return rows > 0,
+                        Err(e) => {
+                            warn!(
+                                "SQLite TokenStore complete_pending attempt {} error: {}",
+                                i + 1,
+                                e
+                            );
+                        }
                     }
                 }
+                was_in_mem
             })
             .await
-            .unwrap_or(false)
+            .unwrap_or(was_in_mem)
         } else {
             was_in_mem
         };
 
         if exists {
             self.ensure_mem_capacity(now);
-            self.items.insert(result.token.clone(), (exp, result));
+            self.items.insert(tok.clone(), (exp, result));
         }
+        self.pending.remove(&tok);
     }
 
     pub async fn get(&self, token: &str) -> Option<InternalResult> {

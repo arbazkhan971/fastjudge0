@@ -410,9 +410,9 @@ async fn submit_single(
     if !wait_sync {
         let tok = TokenStore::new_token();
         let now = utc_now_iso();
-        engine
+        if let Err(e) = engine
             .tokens
-            .put(InternalResult {
+            .put_checked(InternalResult {
                 token: tok.clone(),
                 language_id: decoded.language_id,
                 status: Judge0Status::IN_QUEUE,
@@ -428,7 +428,14 @@ async fn submit_single(
                 created_at: now.clone(),
                 finished_at: now,
             })
-            .await;
+            .await
+        {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({"error": e})),
+            )
+                .into_response();
+        }
 
         let eng = Arc::clone(&engine);
         let tok_c = tok.clone();
