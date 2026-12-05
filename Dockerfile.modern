@@ -22,20 +22,44 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 openjdk-21-jdk-headless golang-go rustc php-cli nodejs node-typescript \
       sqlite3 bash \
     && git clone --depth 1 https://github.com/ioi/isolate.git /tmp/isolate \
-    && make -C /tmp/isolate isolate default.cf \
-    && install -d /usr/local/bin /usr/local/etc /var/local/lib/isolate \
+    && make -C /tmp/isolate isolate \
+    && install -d /usr/local/bin /usr/local/etc /var/local/lib/isolate /run/isolate/locks \
     && install -m 4755 /tmp/isolate/isolate /usr/local/bin/isolate \
-    && install -m 644 /tmp/isolate/default.cf /usr/local/etc/isolate \
+    && printf '%s\n' \
+      'box_root = /var/local/lib/isolate' \
+      'lock_root = /run/isolate/locks' \
+      'cg_root = /sys/fs/cgroup/isolate' \
+      'first_uid = 60000' \
+      'first_gid = 60000' \
+      'num_boxes = 2000' \
+      > /usr/local/etc/isolate \
+    && chmod 644 /usr/local/etc/isolate \
     && rm -rf /tmp/isolate \
     && apt-get purge -y git make pkg-config libcap-dev libseccomp-dev libsystemd-dev \
     && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /src/target/release/fastjudge0 /usr/local/bin/fastjudge0
 COPY harness/ /usr/local/share/fastjudge0/
-RUN javac /usr/local/share/fastjudge0/BatchRunner.java && \
-    chmod 755 /usr/local/bin/fastjudge0 /usr/local/share/fastjudge0/*.py && \
+RUN printf '%s\n' \
+      '#!/bin/sh' \
+      'set -eu' \
+      'mkdir -p /run/isolate/locks' \
+      'if [ -f /sys/fs/cgroup/cgroup.controllers ]; then' \
+      '  mkdir -p /sys/fs/cgroup/init /sys/fs/cgroup/isolate' \
+      '  if [ -f /sys/fs/cgroup/cgroup.procs ]; then' \
+      '    while IFS= read -r pid; do' \
+      '      echo "$pid" > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true' \
+      '    done < /sys/fs/cgroup/cgroup.procs' \
+      '  fi' \
+      '  echo "+cpu +memory +pids" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true' \
+      '  echo "+cpu +memory +pids" > /sys/fs/cgroup/isolate/cgroup.subtree_control 2>/dev/null || true' \
+      'fi' \
+      'exec /usr/local/bin/fastjudge0 "$@"' \
+      > /usr/local/bin/fastjudge0-entrypoint.sh && \
+    javac /usr/local/share/fastjudge0/BatchRunner.java && \
+    chmod 755 /usr/local/bin/fastjudge0 /usr/local/bin/fastjudge0-entrypoint.sh /usr/local/share/fastjudge0/*.py && \
     chmod 644 /usr/local/share/fastjudge0/*.java /usr/local/share/fastjudge0/*.class && \
     (java -Xshare:dump || true)
 
 EXPOSE 2358
-ENTRYPOINT ["/usr/local/bin/fastjudge0"]
+ENTRYPOINT ["/usr/local/bin/fastjudge0-entrypoint.sh"]

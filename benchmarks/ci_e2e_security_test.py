@@ -69,6 +69,8 @@ def wait_ready():
 
 def run_all():
     wait_ready()
+    _, cfg = req("GET", "/config_info")
+    print(f"Runtime config_info: use_cg={cfg.get('use_cg')}, batch_harness_enabled={cfg.get('batch_harness_enabled')}, workers={cfg.get('workers')}")
     print("[1/4] Testing all 11 native languages...")
     cases = [
         (46, "read x; echo $((x * 2))", "21\n", "42\n"),
