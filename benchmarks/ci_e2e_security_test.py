@@ -253,7 +253,7 @@ def run_all():
     })
     assert st_slip == 422, f"Expected 422 for zip-slip, got {st_slip}"
 
-    # K. Judge0 language_id=89 Multi-file compile + run
+    # K. Judge0 language_id=89 Multi-file compile + run (ELF + #! shebang + symlink block + C++ top-level helper.h cold/warm)
     m89 = io.BytesIO()
     with zipfile.ZipFile(m89, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("compile", "#!/bin/bash\ng++ -O2 main.cpp helper.cpp -o run\n")
@@ -269,6 +269,31 @@ def run_all():
     }, timeout=30.0)
     assert st_89 == 201 and res_89["status"]["id"] == 3, f"language_id=89 failed: {res_89}"
 
+    # ID 89 with #!/usr/bin/env python3 shebang `run`
+    st_89_py, res_89_py = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 89,
+        "files": [{"path": "run", "content": "#!/usr/bin/env python3\nprint(42)\n"}],
+        "expected_output": "42\n",
+    })
+    assert st_89_py == 201 and res_89_py["status"]["id"] == 3, f"language_id=89 python shebang failed: {res_89_py}"
+
+    # ID 89 where compile creates symlink `run -> /etc/passwd` must be rejected (no root chmod/open!)
+    st_89_sym, res_89_sym = req("POST", "/submissions?base64_encoded=false", {
+        "language_id": 89,
+        "files": [{"path": "compile", "content": "#!/bin/bash\nrm -f run\nln -s /etc/passwd run\n"}],
+    })
+    assert st_89_sym == 201 and res_89_sym["status"]["id"] == 6, f"Expected CE(6) for ID 89 symlink run: {res_89_sym}"
+
+    # Compiled C++ (54) with top-level helper.h run twice (cold compile + warm cache hit)
+    for run_no in (1, 2):
+        st_h, res_h = req("POST", "/submissions?base64_encoded=false", {
+            "language_id": 54,
+            "source_code": '#include <iostream>\n#include "helper.h"\nint main(){std::cout<<MAGIC<<"\\n";}',
+            "files": [{"path": "helper.h", "content": "#define MAGIC 42\n"}],
+            "expected_output": "42\n",
+        }, timeout=20.0)
+        assert st_h == 201 and res_h["status"]["id"] == 3, f"C++ top-level helper.h run {run_no} failed: {res_h}"
+
     # L. SSRF callback_url blocked
     st_ssrf, _ = req("POST", "/submissions?base64_encoded=false", {
         "language_id": 71,
@@ -277,9 +302,12 @@ def run_all():
     })
     assert st_ssrf == 422, f"Expected 422 for metadata callback SSRF, got {st_ssrf}"
 
-    # M. Playground /ui + SSE /submissions/stream + stop_on_first_failure batch
+    # M. Playground /ui (with CSP + X-Frame-Options) + SSE /submissions/stream + cross-program stop_on_first_failure batch
     with urllib.request.urlopen(f"{BASE}/ui", timeout=5) as r_ui:
-        assert r_ui.status == 200 and "FastJudge0" in r_ui.read().decode("utf-8", "replace")
+        assert r_ui.status == 200
+        assert r_ui.headers.get("X-Frame-Options") == "DENY", f"Missing X-Frame-Options: {dict(r_ui.headers)}"
+        assert "default-src" in (r_ui.headers.get("Content-Security-Policy") or ""), "Missing CSP header on /ui"
+        assert "FastJudge0" in r_ui.read().decode("utf-8", "replace")
 
     sse_req = urllib.request.Request(
         f"{BASE}/submissions/stream?base64_encoded=false",
@@ -291,10 +319,11 @@ def run_all():
         sse_body = r_sse.read().decode("utf-8", "replace")
         assert "event: status" in sse_body and "event: result" in sse_body and '"id":3' in sse_body, f"Bad SSE: {sse_body}"
 
+    # Different source programs across batch still stop on first failure
     st_stop, stop_res = req("POST", "/submissions/batch?base64_encoded=false&stop_on_first_failure=true", {
         "submissions": [
-            {"language_id": 71, "source_code": "print(input())", "stdin": "99\n", "expected_output": "42\n"},
-            {"language_id": 71, "source_code": "print(input())", "stdin": "42\n", "expected_output": "42\n"},
+            {"language_id": 71, "source_code": "print(99)", "expected_output": "42\n"},
+            {"language_id": 71, "source_code": "print(42)", "expected_output": "42\n"},
         ]
     })
     assert st_stop == 201 and len(stop_res) == 2

@@ -98,7 +98,7 @@ impl Engine {
         self.metrics.internal_errors.fetch_add(1, Ordering::Relaxed);
         let now = utc_now_iso();
         let tok = TokenStore::new_token();
-        let res = InternalResult {
+        InternalResult {
             token: tok,
             language_id,
             status: Judge0Status::INTERNAL_ERROR,
@@ -113,9 +113,7 @@ impl Engine {
             exit_signal: None,
             created_at: now.clone(),
             finished_at: now,
-        };
-        self.tokens.put(res.clone());
-        res
+        }
     }
 
     pub async fn execute_native_batch(
@@ -125,6 +123,50 @@ impl Engine {
         stop_on_first_failure: bool,
     ) {
         if items.is_empty() {
+            return;
+        }
+
+        if stop_on_first_failure && items.len() > 1 {
+            for (pos, (orig_idx, sub)) in items.iter().enumerate() {
+                let spec = lookup_native_language(sub.language_id).expect("native language");
+                let mut one = self
+                    .execute_program_group(&spec, std::slice::from_ref(sub), false)
+                    .await;
+                let mut r = one
+                    .pop()
+                    .unwrap_or_else(|| self.internal_error(spec.id, "missing execution result"));
+                if r.token.is_empty() {
+                    r.token = TokenStore::new_token();
+                }
+                let failed = r.status != Judge0Status::ACCEPTED;
+                self.tokens.put(r.clone()).await;
+                out_slots[*orig_idx] = Some(r);
+
+                if failed {
+                    let skipped_at = utc_now_iso();
+                    for (rem_idx, rem_sub) in &items[(pos + 1)..] {
+                        let skip = InternalResult {
+                            token: TokenStore::new_token(),
+                            language_id: rem_sub.language_id,
+                            status: Judge0Status::RUNTIME_OTHER,
+                            stdout: None,
+                            stderr: None,
+                            compile_output: None,
+                            message: Some("Skipped (stop_on_first_failure)".to_string()),
+                            time: None,
+                            wall_time: None,
+                            memory: None,
+                            exit_code: None,
+                            exit_signal: None,
+                            created_at: skipped_at.clone(),
+                            finished_at: skipped_at.clone(),
+                        };
+                        self.tokens.put(skip.clone()).await;
+                        out_slots[*rem_idx] = Some(skip);
+                    }
+                    break;
+                }
+            }
             return;
         }
 
@@ -166,7 +208,7 @@ impl Engine {
                 if r.token.is_empty() {
                     r.token = TokenStore::new_token();
                 }
-                self.tokens.put(r.clone());
+                self.tokens.put(r.clone()).await;
                 out_slots[orig_idx] = Some(r);
             }
         }
@@ -349,6 +391,21 @@ impl Engine {
             let _ = fs::set_permissions(&src_path, fs::Permissions::from_mode(0o644));
         }
 
+        // Snapshot pre-existing input filenames so static top-level attachments (e.g. helper.h)
+        // are not republished into CompileCache alongside newly generated binaries.
+        let mut staged_inputs: Vec<String> = Vec::new();
+        if !spec.source_file.is_empty() {
+            staged_inputs.push(spec.source_file.to_string());
+        }
+        if let Ok(rd) = fs::read_dir(box_dir) {
+            for ent in rd.flatten() {
+                let n = ent.file_name().to_string_lossy().into_owned();
+                if n != "a.out" && n != "main" && !staged_inputs.contains(&n) {
+                    staged_inputs.push(n);
+                }
+            }
+        }
+
         let tc = toolchains();
         let owned_argv: Vec<String> = match spec.kind {
             NativeKind::Java => {
@@ -473,8 +530,9 @@ impl Engine {
         let _ = fs::remove_dir_all(&tmp_dest);
         fs::create_dir_all(&tmp_dest).map_err(|e| format!("create cache dir: {}", e))?;
 
+        let ignore_refs: Vec<&str> = staged_inputs.iter().map(|s| s.as_str()).collect();
         let total_bytes =
-            copy_dir_regular_files_safe(box_dir, &tmp_dest, 32 * 1024 * 1024, &[spec.source_file])
+            copy_dir_regular_files_safe(box_dir, &tmp_dest, 32 * 1024 * 1024, &ignore_refs)
                 .inspect_err(|_| {
                     let _ = fs::remove_dir_all(&tmp_dest);
                 })?;
@@ -874,7 +932,7 @@ impl Engine {
                     max_procs: 80,
                     max_file_size_kb: 32_768,
                     max_output_bytes: 262_144,
-                    allow_fcntl_locks: true,
+                    allow_fcntl_locks: false,
                     stdin_bytes: &[],
                     redirect_stderr_to_stdout: false,
                     extra_env: &[
@@ -926,11 +984,48 @@ impl Engine {
                     };
                 }
             }
-            if !box_dir.join("run").exists() {
-                return self.internal_error(
-                    spec.id,
-                    "Multi-file program (language_id=89) requires a 'run' file inside additional_files or files",
-                );
+            match fs::symlink_metadata(box_dir.join("run")) {
+                Ok(m) if !m.file_type().is_symlink() && m.file_type().is_file() => {}
+                Ok(_) => {
+                    return InternalResult {
+                        token: TokenStore::new_token(),
+                        language_id: spec.id,
+                        status: Judge0Status::COMPILATION_ERROR,
+                        stdout: None,
+                        stderr: None,
+                        compile_output: Some(
+                            "Multi-file 'run' entrypoint must be a regular file (symlinks and special files are blocked)".to_string(),
+                        ),
+                        message: None,
+                        time: None,
+                        wall_time: None,
+                        memory: None,
+                        exit_code: None,
+                        exit_signal: None,
+                        created_at: created_at.to_string(),
+                        finished_at: utc_now_iso(),
+                    };
+                }
+                Err(_) => {
+                    return InternalResult {
+                        token: TokenStore::new_token(),
+                        language_id: spec.id,
+                        status: Judge0Status::COMPILATION_ERROR,
+                        stdout: None,
+                        stderr: None,
+                        compile_output: Some(
+                            "Multi-file program (language_id=89) requires a regular 'run' file inside additional_files or files".to_string(),
+                        ),
+                        message: None,
+                        time: None,
+                        wall_time: None,
+                        memory: None,
+                        exit_code: None,
+                        exit_signal: None,
+                        created_at: created_at.to_string(),
+                        finished_at: utc_now_iso(),
+                    };
+                }
             }
         }
 
@@ -992,18 +1087,12 @@ impl Engine {
                 (vec![tc.sqlite3.to_string(), "db.sqlite".to_string()], true)
             }
             NativeKind::MultiFile => {
-                let run_path = box_dir.join("run");
-                let _ = fs::set_permissions(&run_path, fs::Permissions::from_mode(0o755));
-                let mut head = [0u8; 4];
-                let direct_exec = fs::File::open(&run_path)
-                    .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
-                    .map(|n| (n == 4 && &head == b"\x7fELF") || (n >= 2 && &head[..2] == b"#!"))
-                    .unwrap_or(false);
-                let mut v = if direct_exec {
-                    vec!["./run".to_string()]
-                } else {
-                    vec![tc.bash.to_string(), "run".to_string()]
-                };
+                let mut v = vec![
+                    tc.bash.to_string(),
+                    "-c".to_string(),
+                    "chmod 0755 ./run 2>/dev/null || true; LC_ALL=C IFS= read -r -n 4 hdr < ./run 2>/dev/null || true; case \"$hdr\" in $'\\x7fELF'*|'#'\"!\"*) exec ./run \"$@\";; *) exec \"$0\" ./run \"$@\";; esac".to_string(),
+                    tc.bash.to_string(),
+                ];
                 v.extend(cmd_args);
                 (v, false)
             }

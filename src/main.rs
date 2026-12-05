@@ -84,7 +84,7 @@ async fn main() {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         loop {
             interval.tick().await;
-            reaper_tokens.sweep_expired();
+            reaper_tokens.sweep_expired().await;
         }
     });
 

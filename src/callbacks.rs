@@ -103,6 +103,14 @@ async fn resolve_and_validate_addr(url: &Url, allow_private: bool) -> Result<Soc
     Ok(addrs[0])
 }
 
+fn redact_url(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("<unknown>");
+    match url.port() {
+        Some(p) => format!("{}://{}:{}", url.scheme(), host, p),
+        None => format!("{}://{}", url.scheme(), host),
+    }
+}
+
 pub fn spawn_callback_delivery(
     _http: reqwest::Client,
     raw_url: String,
@@ -120,14 +128,16 @@ pub fn spawn_callback_delivery(
             .to_string();
 
         for (attempt, backoff_ms) in [200u64, 600, 1500].iter().enumerate() {
+            let redacted = redact_url(&url);
             let pinned = match resolve_and_validate_addr(&url, allow_private).await {
                 Ok(sa) => sa,
                 Err(reason) => {
-                    warn!("blocked callback delivery to {}: {}", url, reason);
+                    warn!("blocked callback delivery to {}: {}", redacted, reason);
                     return;
                 }
             };
             let client = match reqwest::Client::builder()
+                .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(10))
                 .resolve(&host_clean, pinned)
@@ -143,19 +153,19 @@ pub fn spawn_callback_delivery(
             match client.put(url.clone()).json(&payload).send().await {
                 Ok(resp) if resp.status().is_success() => return,
                 Ok(resp) if resp.status().is_client_error() || resp.status().is_redirection() => {
-                    warn!("callback {} returned HTTP {}", url, resp.status());
+                    warn!("callback {} returned HTTP {}", redacted, resp.status());
                     return;
                 }
                 Ok(resp) => {
                     warn!(
                         "callback {} attempt {} failed with HTTP {}",
-                        url,
+                        redacted,
                         attempt + 1,
                         resp.status()
                     );
                 }
                 Err(e) => {
-                    warn!("callback {} attempt {} error: {}", url, attempt + 1, e);
+                    warn!("callback {} attempt {} error: {}", redacted, attempt + 1, e);
                 }
             }
             tokio::time::sleep(Duration::from_millis(*backoff_ms)).await;

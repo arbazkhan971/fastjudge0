@@ -9,7 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, OnceCell};
 use tracing::warn;
 use uuid::Uuid;
@@ -217,11 +217,18 @@ pub fn copy_dir_regular_files_safe(
             return Err(format!("artifact '{}' exceeds byte cap", name));
         }
 
+        let dst_path = dst.join(&fname);
+        if let Ok(dst_meta) = std::fs::symlink_metadata(&dst_path) {
+            if dst_meta.file_type().is_symlink() || !dst_meta.file_type().is_file() {
+                return Err(format!("refusing to overwrite non-regular '{}'", name));
+            }
+            std::fs::remove_file(&dst_path).map_err(|e| format!("replace '{}': {}", name, e))?;
+        }
         let mut dst_f = OpenOptions::new()
             .write(true)
             .create_new(true)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(dst.join(&fname))
+            .open(&dst_path)
             .map_err(|e| format!("create '{}': {}", name, e))?;
         dst_f
             .write_all(&buf)
@@ -241,8 +248,8 @@ fn unix_now_secs() -> i64 {
 pub struct TokenStore {
     ttl: Duration,
     max_entries: usize,
-    items: DashMap<String, (Instant, InternalResult)>,
-    db: Option<StdMutex<Connection>>,
+    items: DashMap<String, (i64, InternalResult)>,
+    db: Option<Arc<StdMutex<Connection>>>,
 }
 
 impl TokenStore {
@@ -256,6 +263,7 @@ impl TokenStore {
             }
             match Connection::open(path) {
                 Ok(conn) => {
+                    let _ = conn.busy_timeout(Duration::from_millis(500));
                     if let Err(e) = conn.execute_batch(
                         "PRAGMA journal_mode=WAL;
                          PRAGMA synchronous=NORMAL;
@@ -269,7 +277,7 @@ impl TokenStore {
                         warn!("failed initializing SQLite TokenStore at {}: {}", p, e);
                         None
                     } else {
-                        Some(StdMutex::new(conn))
+                        Some(Arc::new(StdMutex::new(conn)))
                     }
                 }
                 Err(e) => {
@@ -291,33 +299,58 @@ impl TokenStore {
         format!("fj0-{}", Uuid::new_v4())
     }
 
-    pub fn put(&self, result: InternalResult) {
+    fn sweep_mem_expired(&self, now: i64) -> usize {
+        let mut removed = 0usize;
+        self.items.retain(|_, (exp, _)| {
+            let keep = *exp >= now;
+            if !keep {
+                removed += 1;
+            }
+            keep
+        });
+        removed
+    }
+
+    fn ensure_mem_capacity(&self, now: i64) {
         if self.items.len() >= self.max_entries {
-            self.sweep_expired();
+            self.sweep_mem_expired(now);
             if self.items.len() >= self.max_entries {
                 if let Some(first_key) = self.items.iter().next().map(|e| e.key().clone()) {
                     self.items.remove(&first_key);
                 }
             }
         }
-        if let Some(db) = &self.db {
-            if let Ok(payload) = serde_json::to_vec(&result) {
-                let exp = unix_now_secs() + self.ttl.as_secs() as i64;
-                if let Ok(conn) = db.lock() {
-                    let _ = conn.execute(
-                        "INSERT OR REPLACE INTO submissions (token, payload, expires_at) VALUES (?1, ?2, ?3)",
-                        params![result.token, payload, exp],
-                    );
-                }
-            }
-        }
-        self.items
-            .insert(result.token.clone(), (Instant::now(), result));
     }
 
-    pub fn get(&self, token: &str) -> Option<InternalResult> {
+    pub async fn put(&self, result: InternalResult) {
+        let now = unix_now_secs();
+        let exp = now + self.ttl.as_secs() as i64;
+        self.ensure_mem_capacity(now);
+
+        if let Some(db) = &self.db {
+            let db_c = Arc::clone(db);
+            let res_c = result.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(payload) = serde_json::to_vec(&res_c) {
+                    if let Ok(conn) = db_c.lock() {
+                        if let Err(e) = conn.execute(
+                            "INSERT OR REPLACE INTO submissions (token, payload, expires_at) VALUES (?1, ?2, ?3)",
+                            params![res_c.token, payload, exp],
+                        ) {
+                            warn!("SQLite TokenStore put error: {}", e);
+                        }
+                    }
+                }
+            })
+            .await;
+        }
+        self.items.insert(result.token.clone(), (exp, result));
+    }
+
+    pub async fn get(&self, token: &str) -> Option<InternalResult> {
+        let now = unix_now_secs();
         if let Some(entry) = self.items.get(token) {
-            if entry.0.elapsed() > self.ttl {
+            if entry.0 < now {
                 drop(entry);
                 self.items.remove(token);
             } else {
@@ -325,63 +358,74 @@ impl TokenStore {
             }
         }
         if let Some(db) = &self.db {
-            let now = unix_now_secs();
-            if let Ok(conn) = db.lock() {
-                if let Ok(Some((payload, exp))) = conn
+            let db_c = Arc::clone(db);
+            let tok_c = token.to_string();
+            if let Ok(Some((res, exp))) = tokio::task::spawn_blocking(move || {
+                let conn = db_c.lock().ok()?;
+                let (payload, exp) = conn
                     .query_row(
                         "SELECT payload, expires_at FROM submissions WHERE token = ?1",
-                        params![token],
+                        params![tok_c],
                         |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
                     )
                     .optional()
-                {
-                    if exp >= now {
-                        if let Ok(res) = serde_json::from_slice::<InternalResult>(&payload) {
-                            self.items
-                                .insert(token.to_string(), (Instant::now(), res.clone()));
-                            return Some(res);
-                        }
-                    } else {
-                        let _ = conn
-                            .execute("DELETE FROM submissions WHERE token = ?1", params![token]);
-                    }
+                    .ok()??;
+                if exp >= now {
+                    serde_json::from_slice::<InternalResult>(&payload)
+                        .ok()
+                        .map(|r| (r, exp))
+                } else {
+                    let _ =
+                        conn.execute("DELETE FROM submissions WHERE token = ?1", params![tok_c]);
+                    None
                 }
+            })
+            .await
+            {
+                self.ensure_mem_capacity(now);
+                self.items.insert(token.to_string(), (exp, res.clone()));
+                return Some(res);
             }
         }
         None
     }
 
-    pub fn delete(&self, token: &str) -> bool {
-        let mut deleted = self.items.remove(token).is_some();
-        if let Some(db) = &self.db {
-            if let Ok(conn) = db.lock() {
-                if let Ok(rows) =
-                    conn.execute("DELETE FROM submissions WHERE token = ?1", params![token])
-                {
-                    deleted = deleted || rows > 0;
-                }
-            }
-        }
-        deleted
+    pub async fn delete(&self, token: &str) -> Result<bool, String> {
+        let db_deleted = if let Some(db) = &self.db {
+            let db_c = Arc::clone(db);
+            let tok_c = token.to_string();
+            tokio::task::spawn_blocking(move || -> Result<bool, String> {
+                let conn = db_c
+                    .lock()
+                    .map_err(|_| "token store mutex poisoned".to_string())?;
+                let rows = conn
+                    .execute("DELETE FROM submissions WHERE token = ?1", params![tok_c])
+                    .map_err(|e| format!("token store delete failed: {}", e))?;
+                Ok(rows > 0)
+            })
+            .await
+            .map_err(|e| format!("token store task join error: {}", e))??
+        } else {
+            false
+        };
+        let mem_deleted = self.items.remove(token).is_some();
+        Ok(mem_deleted || db_deleted)
     }
 
-    pub fn sweep_expired(&self) -> usize {
-        let mut removed = 0usize;
-        self.items.retain(|_, (ts, _)| {
-            let keep = ts.elapsed() <= self.ttl;
-            if !keep {
-                removed += 1;
-            }
-            keep
-        });
+    pub async fn sweep_expired(&self) -> usize {
+        let now = unix_now_secs();
+        let removed = self.sweep_mem_expired(now);
         if let Some(db) = &self.db {
-            let now = unix_now_secs();
-            if let Ok(conn) = db.lock() {
-                let _ = conn.execute(
-                    "DELETE FROM submissions WHERE expires_at < ?1",
-                    params![now],
-                );
-            }
+            let db_c = Arc::clone(db);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(conn) = db_c.lock() {
+                    let _ = conn.execute(
+                        "DELETE FROM submissions WHERE expires_at < ?1",
+                        params![now],
+                    );
+                }
+            })
+            .await;
         }
         removed
     }
@@ -503,36 +547,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    #[test]
-    fn token_store_sqlite_persists_across_reopen() {
+    #[tokio::test]
+    async fn token_store_sqlite_persists_across_reopen() {
         let db_file = std::env::temp_dir().join(format!("fj0-tokens-{}.db", Uuid::new_v4()));
         let db_str = db_file.to_str().unwrap();
         let tok = TokenStore::new_token();
         {
             let store = TokenStore::new(60, 64, Some(db_str));
-            store.put(InternalResult {
-                token: tok.clone(),
-                language_id: 71,
-                status: Judge0Status::ACCEPTED,
-                stdout: Some(b"persisted\n".to_vec()),
-                stderr: None,
-                compile_output: None,
-                message: None,
-                time: Some("0.010".to_string()),
-                wall_time: Some("0.015".to_string()),
-                memory: Some(1024),
-                exit_code: Some(0),
-                exit_signal: None,
-                created_at: "2026-12-05T00:00:00.000Z".to_string(),
-                finished_at: "2026-12-05T00:00:00.015Z".to_string(),
-            });
+            store
+                .put(InternalResult {
+                    token: tok.clone(),
+                    language_id: 71,
+                    status: Judge0Status::ACCEPTED,
+                    stdout: Some(b"persisted\n".to_vec()),
+                    stderr: None,
+                    compile_output: None,
+                    message: None,
+                    time: Some("0.010".to_string()),
+                    wall_time: Some("0.015".to_string()),
+                    memory: Some(1024),
+                    exit_code: Some(0),
+                    exit_signal: None,
+                    created_at: "2026-12-05T00:00:00.000Z".to_string(),
+                    finished_at: "2026-12-05T00:00:00.015Z".to_string(),
+                })
+                .await;
         }
         // Reopen fresh TokenStore simulating server restart after SIGKILL
         let reopened = TokenStore::new(60, 64, Some(db_str));
-        let loaded = reopened.get(&tok).expect("expected token in SQLite WAL");
+        let loaded = reopened
+            .get(&tok)
+            .await
+            .expect("expected token in SQLite WAL");
         assert_eq!(loaded.stdout.as_deref(), Some(&b"persisted\n"[..]));
-        assert!(reopened.delete(&tok));
-        assert!(reopened.get(&tok).is_none());
+        assert!(reopened.delete(&tok).await.unwrap());
+        assert!(reopened.get(&tok).await.is_none());
 
         let _ = std::fs::remove_file(&db_file);
         let _ = std::fs::remove_file(format!("{}-wal", db_str));

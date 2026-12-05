@@ -131,7 +131,15 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
 
 async fn serve_ui() -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+            ),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
         include_str!("ui.html"),
     )
 }
@@ -388,22 +396,25 @@ async fn submit_single(
     if !wait_sync {
         let tok = TokenStore::new_token();
         let now = utc_now_iso();
-        engine.tokens.put(InternalResult {
-            token: tok.clone(),
-            language_id: decoded.language_id,
-            status: Judge0Status::IN_QUEUE,
-            stdout: None,
-            stderr: None,
-            compile_output: None,
-            message: None,
-            time: None,
-            wall_time: None,
-            memory: None,
-            exit_code: None,
-            exit_signal: None,
-            created_at: now.clone(),
-            finished_at: now,
-        });
+        engine
+            .tokens
+            .put(InternalResult {
+                token: tok.clone(),
+                language_id: decoded.language_id,
+                status: Judge0Status::IN_QUEUE,
+                stdout: None,
+                stderr: None,
+                compile_output: None,
+                message: None,
+                time: None,
+                wall_time: None,
+                memory: None,
+                exit_code: None,
+                exit_signal: None,
+                created_at: now.clone(),
+                finished_at: now,
+            })
+            .await;
 
         let eng = Arc::clone(&engine);
         let tok_c = tok.clone();
@@ -416,7 +427,7 @@ async fn submit_single(
                 .await;
             if let Some(mut res) = slots[0].take() {
                 res.token = tok_c;
-                eng.tokens.put(res.clone());
+                eng.tokens.put(res.clone()).await;
                 if eng.cfg.enable_callbacks {
                     if let Some(url) = cb_url {
                         spawn_callback_delivery(
@@ -674,6 +685,73 @@ async fn submit_batch(
                 wire_slots[i] = Some(r.to_wire_value(b64, fields_opt));
             }
         }
+    } else if stop_early {
+        engine
+            .execute_native_batch(&native_items, &mut slots, true)
+            .await;
+        let mut first_fail_idx: Option<usize> = None;
+        for (i, s) in slots.iter().enumerate() {
+            if let Some(r) = s {
+                if r.status != Judge0Status::ACCEPTED && first_fail_idx.is_none() {
+                    first_fail_idx = Some(i);
+                }
+            }
+        }
+        let earliest_upstream = upstream_items
+            .iter()
+            .map(|(i, _)| *i)
+            .min()
+            .unwrap_or(usize::MAX);
+        if first_fail_idx.is_some_and(|fi| fi < earliest_upstream) {
+            let skipped_at = utc_now_iso();
+            for (orig_idx, up_req) in upstream_items {
+                wire_slots[orig_idx] = Some(
+                    InternalResult {
+                        token: TokenStore::new_token(),
+                        language_id: up_req.language_id,
+                        status: Judge0Status::RUNTIME_OTHER,
+                        stdout: None,
+                        stderr: None,
+                        compile_output: None,
+                        message: Some("Skipped (stop_on_first_failure)".to_string()),
+                        time: None,
+                        wall_time: None,
+                        memory: None,
+                        exit_code: None,
+                        exit_signal: None,
+                        created_at: skipped_at.clone(),
+                        finished_at: skipped_at.clone(),
+                    }
+                    .to_wire_value(b64, fields_opt),
+                );
+            }
+        } else {
+            match proxy_batch_submit(&engine, b64, &headers, &upstream_items).await {
+                Ok(pairs) => {
+                    for (orig_idx, val) in pairs {
+                        wire_slots[orig_idx] = Some(val);
+                    }
+                }
+                Err((status, val)) => return (status, Json(val)).into_response(),
+            }
+        }
+        for (i, s) in slots.into_iter().enumerate() {
+            if let Some(r) = s {
+                if engine.cfg.enable_callbacks
+                    && r.message.as_deref() != Some("Skipped (stop_on_first_failure)")
+                {
+                    if let Some(url) = native_callbacks.remove(&i) {
+                        spawn_callback_delivery(
+                            engine.http.clone(),
+                            url,
+                            r.to_wire_value(true, fields_opt),
+                            engine.cfg.allow_private_callbacks,
+                        );
+                    }
+                }
+                wire_slots[i] = Some(r.to_wire_value(b64, fields_opt));
+            }
+        }
     } else {
         let up_fut = proxy_batch_submit(&engine, b64, &headers, &upstream_items);
         let (_, up_res) = tokio::join!(
@@ -731,7 +809,7 @@ async fn get_single(
     }
     let b64 = q.base64_encoded.unwrap_or(false);
     if token.starts_with("fj0-") {
-        if let Some(res) = engine.tokens.get(&token) {
+        if let Some(res) = engine.tokens.get(&token).await {
             return Json(res.to_wire_value(b64, q.fields.as_deref())).into_response();
         }
         return (
@@ -806,7 +884,7 @@ async fn get_batch(
 
     for tok in &tok_list {
         if tok.starts_with("fj0-") {
-            if let Some(res) = engine.tokens.get(tok) {
+            if let Some(res) = engine.tokens.get(tok).await {
                 out_map.insert(tok.to_string(), res.to_wire_value(b64, fields_opt));
             }
         } else {
@@ -888,12 +966,22 @@ async fn delete_single(
     }
 
     if token.starts_with("fj0-") {
-        let deleted = engine.tokens.delete(&token);
-        return (
-            StatusCode::OK,
-            Json(serde_json::json!({"deleted": deleted, "token": token})),
-        )
-            .into_response();
+        match engine.tokens.delete(&token).await {
+            Ok(deleted) => {
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({"deleted": deleted, "token": token})),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({"error": e})),
+                )
+                    .into_response();
+            }
+        }
     }
 
     if let Some(upstream) = &engine.cfg.upstream_judge0_url {
@@ -922,6 +1010,23 @@ async fn delete_single(
         .into_response()
 }
 
+async fn sanitize_proxy_request(
+    engine: &Engine,
+    req_body: &SubmissionRequest,
+) -> Result<SubmissionRequest, String> {
+    let mut sanitized = req_body.clone();
+    if !engine.cfg.enable_callbacks {
+        sanitized.callback_url = None;
+    } else if let Some(u) = sanitized.callback_url.as_deref().map(str::trim) {
+        if u.is_empty() {
+            sanitized.callback_url = None;
+        } else {
+            let _ = crate::callbacks::validate_callback_url(u, engine.cfg.allow_private_callbacks)?;
+        }
+    }
+    Ok(sanitized)
+}
+
 async fn proxy_single_submit(
     engine: &Engine,
     b64: bool,
@@ -929,11 +1034,21 @@ async fn proxy_single_submit(
     headers: HeaderMap,
     req_body: &SubmissionRequest,
 ) -> Response {
+    let sanitized = match sanitize_proxy_request(engine, req_body).await {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({"error": e})),
+            )
+                .into_response();
+        }
+    };
     let Some(upstream) = &engine.cfg.upstream_judge0_url else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({
-                "error": format!("language_id {} is not native and UPSTREAM_JUDGE0_URL is not configured", req_body.language_id)
+                "error": format!("language_id {} is not native and UPSTREAM_JUDGE0_URL is not configured", sanitized.language_id)
             })),
         )
             .into_response();
@@ -946,7 +1061,7 @@ async fn proxy_single_submit(
         "{}/submissions/?base64_encoded={}&wait={}",
         upstream, b64, wait
     );
-    let mut req = engine.http.post(url).json(req_body);
+    let mut req = engine.http.post(url).json(&sanitized);
     if let Some(v) = headers.get(&engine.cfg.authn_header) {
         req = req.header(&engine.cfg.authn_header, v);
     }
@@ -977,6 +1092,16 @@ async fn proxy_batch_submit(
     headers: &HeaderMap,
     items: &[(usize, SubmissionRequest)],
 ) -> Result<Vec<(usize, serde_json::Value)>, (StatusCode, serde_json::Value)> {
+    let mut sanitized_reqs = Vec::with_capacity(items.len());
+    for (idx, r) in items {
+        let s = sanitize_proxy_request(engine, r).await.map_err(|e| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::json!({"error": format!("item {}: {}", idx, e)}),
+            )
+        })?;
+        sanitized_reqs.push(s);
+    }
     let Some(upstream) = &engine.cfg.upstream_judge0_url else {
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -986,14 +1111,13 @@ async fn proxy_batch_submit(
     engine
         .metrics
         .upstream_proxied
-        .fetch_add(items.len() as u64, Ordering::Relaxed);
+        .fetch_add(sanitized_reqs.len() as u64, Ordering::Relaxed);
 
-    let sub_reqs: Vec<&SubmissionRequest> = items.iter().map(|(_, r)| r).collect();
     let url = format!("{}/submissions/batch?base64_encoded={}", upstream, b64);
     let mut req = engine
         .http
         .post(url)
-        .json(&serde_json::json!({"submissions": sub_reqs}));
+        .json(&serde_json::json!({"submissions": sanitized_reqs}));
     if let Some(v) = headers.get(&engine.cfg.authn_header) {
         req = req.header(&engine.cfg.authn_header, v);
     }
@@ -1206,22 +1330,25 @@ mod tests {
         assert_eq!(bad_tok.status(), 400);
 
         // Token put, GET base64, DELETE authz enforcement
-        engine.tokens.put(InternalResult {
-            token: "fj0-tok-1".into(),
-            language_id: 71,
-            status: Judge0Status::ACCEPTED,
-            stdout: Some(b"42\n".to_vec()),
-            stderr: None,
-            compile_output: None,
-            message: None,
-            time: Some("0.012".into()),
-            wall_time: Some("0.015".into()),
-            memory: Some(2048),
-            exit_code: Some(0),
-            exit_signal: Some(0),
-            created_at: "2026-12-04T00:00:00.000Z".into(),
-            finished_at: "2026-12-04T00:00:00.015Z".into(),
-        });
+        engine
+            .tokens
+            .put(InternalResult {
+                token: "fj0-tok-1".into(),
+                language_id: 71,
+                status: Judge0Status::ACCEPTED,
+                stdout: Some(b"42\n".to_vec()),
+                stderr: None,
+                compile_output: None,
+                message: None,
+                time: Some("0.012".into()),
+                wall_time: Some("0.015".into()),
+                memory: Some(2048),
+                exit_code: Some(0),
+                exit_signal: Some(0),
+                created_at: "2026-12-04T00:00:00.000Z".into(),
+                finished_at: "2026-12-04T00:00:00.015Z".into(),
+            })
+            .await;
 
         // DELETE without AUTHZ_TOKEN -> 403 Forbidden
         let del_forb = client
@@ -1298,9 +1425,16 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(init["result"]["serverInfo"]["name"], "fastjudge0");
 
-        // Built-in playground UI
+        // Built-in playground UI + strict CSP & framing headers
         let ui = client.get(format!("{}/ui", base)).send().await.unwrap();
         assert_eq!(ui.status(), 200);
+        assert!(ui.headers().contains_key("content-security-policy"));
+        assert_eq!(
+            ui.headers()
+                .get("x-frame-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
         assert!(ui.text().await.unwrap().contains("FastJudge0"));
 
         // SSE streaming auth & non-native language guard
