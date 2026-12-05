@@ -6,7 +6,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::process::Command;
 use tokio::sync::{mpsc, Mutex, OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, error, warn};
@@ -297,6 +297,22 @@ fn reset_box_cgroup_limits(box_id: u32) {
     }
 }
 
+static SUPPORTS_CG_TIMING: OnceLock<bool> = OnceLock::new();
+
+fn supports_cg_timing() -> bool {
+    *SUPPORTS_CG_TIMING.get_or_init(|| {
+        std::process::Command::new("isolate")
+            .arg("--help")
+            .output()
+            .map(|o| {
+                let s = String::from_utf8_lossy(&o.stdout);
+                let e = String::from_utf8_lossy(&o.stderr);
+                s.contains("--cg-timing") || e.contains("--cg-timing")
+            })
+            .unwrap_or(false)
+    })
+}
+
 pub async fn run_isolate(
     opts: IsolateRunOpts<'_>,
 ) -> Result<(IsolateMeta, Vec<u8>, Vec<u8>), String> {
@@ -362,7 +378,9 @@ pub async fn run_isolate(
     ]);
 
     if opts.use_cg {
-        cmd.arg("--cg-timing");
+        if supports_cg_timing() {
+            cmd.arg("--cg-timing");
+        }
         cmd.arg(format!("--cg-mem={}", opts.memory_kb));
     } else {
         // Without cgroup physical RSS accounting, `-m` enforces virtual address space
