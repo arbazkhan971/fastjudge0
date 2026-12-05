@@ -35,6 +35,8 @@ pub struct QueryOpts {
     pub authn_token: Option<String>,
     #[serde(default)]
     pub authz_token: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_bool_flexible")]
+    pub stop_on_first_failure: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -648,7 +650,10 @@ async fn submit_batch(
     let mut slots: Vec<Option<InternalResult>> = vec![None; total];
     let mut wire_slots: Vec<Option<serde_json::Value>> = vec![None; total];
     let fields_opt = q.fields.as_deref();
-    let stop_early = body.stop_on_first_failure.unwrap_or(false);
+    let stop_early = body
+        .stop_on_first_failure
+        .or(q.stop_on_first_failure)
+        .unwrap_or(false);
 
     if upstream_items.is_empty() {
         engine

@@ -293,8 +293,8 @@ def run_all():
 
     st_stop, stop_res = req("POST", "/submissions/batch?base64_encoded=false&stop_on_first_failure=true", {
         "submissions": [
-            {"language_id": 71, "source_code": "print(99)", "expected_output": "42\n"},
-            {"language_id": 71, "source_code": "print(42)", "expected_output": "42\n"},
+            {"language_id": 71, "source_code": "print(input())", "stdin": "99\n", "expected_output": "42\n"},
+            {"language_id": 71, "source_code": "print(input())", "stdin": "42\n", "expected_output": "42\n"},
         ]
     })
     assert st_stop == 201 and len(stop_res) == 2

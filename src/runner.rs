@@ -128,12 +128,13 @@ impl Engine {
             return;
         }
 
-        let mut groups: BTreeMap<(u32, String, String), Vec<usize>> = BTreeMap::new();
+        let mut groups: BTreeMap<(u32, String, String, String), Vec<usize>> = BTreeMap::new();
         for (orig_idx, sub) in items {
             let key = (
                 sub.language_id,
                 sub.source_code.clone(),
                 sub.compiler_options.clone(),
+                fingerprint_multi_files(sub.additional_files_zip.as_deref(), &sub.inline_files),
             );
             groups.entry(key).or_default().push(*orig_idx);
         }
@@ -144,7 +145,7 @@ impl Engine {
         }
 
         let mut futs = Vec::with_capacity(groups.len());
-        for ((lang_id, _, _), group_indices) in groups {
+        for ((lang_id, _, _, _), group_indices) in groups {
             let spec = lookup_native_language(lang_id).expect("native language");
             let subs: Vec<DecodedSubmission> = group_indices
                 .iter()
