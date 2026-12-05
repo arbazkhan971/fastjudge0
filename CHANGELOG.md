@@ -2,6 +2,11 @@
 
 All notable changes to FastJudge0 are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-12-05
+
+### Added
+- **Full 47-Language Native Execution (`Dockerfile` / Legacy `judge0/judge0:1.13.1` Base):** Added native compile-once + `isolate` execution support for all remaining 35 Judge0 `1.13.1` languages alongside the 12 core routes (C# Mono `51`, F# `.NET Core` `87`, R `80`, Octave `66`, Kotlin `78`, Scala `81`, Swift `83`, Perl `85`, Ruby `72`, Basic `47`, Lua `64`, Pascal `67`, Fortran `59`, Haskell `61`, D `56`, OCaml `65`, Common Lisp `55`, Elixir `57`, Erlang `58`, Prolog `69`, COBOL `77`, Clojure `86`, Groovy `88`, VB.NET `84`, Assembly `45`, Objective-C `79`, Clang C/C++ `75`/`76`, GCC 7.4/8.3 C/C++ `48`/`49`/`52`/`53`, Python 2 `70`, Executable `44`, Plain Text `43`) via runtime-probed `ExtraLangSpec` routing (`require_legacy: true`), enabling standalone zero-upstream operation.
+
 ## [0.6.0] - 2026-12-05
 
 ### Added

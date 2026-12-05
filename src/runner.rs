@@ -420,8 +420,12 @@ impl Engine {
                     continue;
                 }
                 if meta.file_type().is_file() {
-                    let is_comp_out = matches!(rel.as_str(), "a.out" | "main" | "script.js")
-                        || (kind == NativeKind::Java && rel.ends_with(".class"))
+                    let is_comp_out = matches!(
+                        rel.as_str(),
+                        "a.out" | "main" | "Main" | "Main.exe" | "luac.out" | "script.js"
+                    ) || ((kind == NativeKind::Java
+                        || kind == NativeKind::Extra)
+                        && rel.ends_with(".class"))
                         || (kind == NativeKind::TypeScript && rel.ends_with(".js"));
                     if !is_comp_out && !out.contains(&rel) {
                         out.push(rel);
@@ -475,8 +479,40 @@ impl Engine {
                 v.push(spec.source_file.to_string());
                 v
             }
+            NativeKind::Extra => {
+                let Some(ex) = spec.extra else {
+                    return Err("missing extra language spec".to_string());
+                };
+                if ex.compile_argv.is_empty() {
+                    return Err("not a compiled language".to_string());
+                }
+                let mut v: Vec<String> = ex.compile_argv.iter().map(|s| s.to_string()).collect();
+                v.extend(opts_parts);
+                if !ex.compile_is_shell_wrapper {
+                    v.push(spec.source_file.to_string());
+                }
+                v
+            }
             _ => return Err("not a compiled language".to_string()),
         };
+
+        let mut comp_env: Vec<(&str, &str)> = vec![
+            ("LD_LIBRARY_PATH", tc.ld_library_path),
+            ("GOCACHE", "/tmp/.cache/go-build"),
+            ("GOPATH", "/tmp/go"),
+        ];
+        if let Some(ex) = spec.extra {
+            for &(k, v) in ex.extra_env {
+                if let Some(existing) = comp_env.iter_mut().find(|(ek, _)| *ek == k) {
+                    existing.1 = v;
+                } else {
+                    comp_env.push((k, v));
+                }
+            }
+        }
+        let compile_mem_kb = spec.extra.map_or(512_000, |e| e.compile_mem_kb);
+        let compile_wall_s = if spec.extra.is_some() { 30.0 } else { 20.0 };
+        let compile_max_procs = if spec.extra.is_some() { 120 } else { 80 };
 
         let argv_refs: Vec<&str> = owned_argv.iter().map(|s| s.as_str()).collect();
         lease.dirty_reinit = true;
@@ -485,20 +521,16 @@ impl Engine {
             use_cg: lease.use_cg,
             cpu_time_s: 15.0,
             cpu_extra_time_s: 1.0,
-            wall_time_s: 20.0,
-            memory_kb: 512_000,
+            wall_time_s: compile_wall_s,
+            memory_kb: compile_mem_kb,
             stack_kb: 64_000,
-            max_procs: 80,
+            max_procs: compile_max_procs,
             max_file_size_kb: 32_768,
             max_output_bytes: 262_144,
             allow_fcntl_locks: spec.kind == NativeKind::Go,
             stdin_bytes: &[],
             redirect_stderr_to_stdout: false,
-            extra_env: &[
-                ("LD_LIBRARY_PATH", tc.ld_library_path),
-                ("GOCACHE", "/tmp/.cache/go-build"),
-                ("GOPATH", "/tmp/go"),
-            ],
+            extra_env: &comp_env,
             argv: &argv_refs,
         })
         .await;
@@ -570,7 +602,7 @@ impl Engine {
                     let _ = fs::remove_dir_all(&tmp_dest);
                 })?;
 
-        for bin in ["a.out", "main"] {
+        for bin in ["a.out", "main", "Main"] {
             let p = tmp_dest.join(bin);
             if p.exists() {
                 let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o755));
@@ -627,7 +659,7 @@ impl Engine {
             if copy_dir_regular_files_safe(&dir.path, box_dir, 32 * 1024 * 1024, &[]).is_err() {
                 return None;
             }
-            for bin in ["a.out", "main"] {
+            for bin in ["a.out", "main", "Main"] {
                 if box_dir.join(bin).exists() {
                     let _ =
                         fs::set_permissions(box_dir.join(bin), fs::Permissions::from_mode(0o755));
@@ -938,7 +970,7 @@ impl Engine {
             if let Err(e) = copy_dir_regular_files_safe(&dir.path, box_dir, 32 * 1024 * 1024, &[]) {
                 return self.internal_error(spec.id, &format!("copy compiled artifacts: {}", e));
             }
-            for bin in ["a.out", "main"] {
+            for bin in ["a.out", "main", "Main"] {
                 if box_dir.join(bin).exists() {
                     let _ =
                         fs::set_permissions(box_dir.join(bin), fs::Permissions::from_mode(0o755));
@@ -1133,6 +1165,14 @@ impl Engine {
                 v.extend(cmd_args);
                 (v, false)
             }
+            NativeKind::Extra => {
+                let Some(ex) = spec.extra else {
+                    return self.internal_error(spec.id, "missing extra language spec");
+                };
+                let mut v: Vec<String> = ex.run_argv.iter().map(|s| s.to_string()).collect();
+                v.extend(cmd_args);
+                (v, false)
+            }
         };
 
         let stdin_slice: &[u8] = if use_sql_stdin {
@@ -1143,9 +1183,25 @@ impl Engine {
 
         let max_procs = if spec.kind == NativeKind::Go {
             sub.max_procs.max(64)
+        } else if let Some(ex) = spec.extra {
+            if ex.min_run_procs > 0 {
+                sub.max_procs.max(ex.min_run_procs)
+            } else {
+                sub.max_procs
+            }
         } else {
             sub.max_procs
         };
+        let mut run_env: Vec<(&str, &str)> = vec![("LD_LIBRARY_PATH", tc.ld_library_path)];
+        if let Some(ex) = spec.extra {
+            for &(k, v) in ex.extra_env {
+                if let Some(existing) = run_env.iter_mut().find(|(ek, _)| *ek == k) {
+                    existing.1 = v;
+                } else {
+                    run_env.push((k, v));
+                }
+            }
+        }
         let argv_refs: Vec<&str> = argv_owned.iter().map(|s| s.as_str()).collect();
         lease.dirty_reinit = true;
         let run_res = run_isolate(IsolateRunOpts {
@@ -1162,7 +1218,7 @@ impl Engine {
             allow_fcntl_locks: false,
             stdin_bytes: stdin_slice,
             redirect_stderr_to_stdout: sub.redirect_stderr_to_stdout,
-            extra_env: &[("LD_LIBRARY_PATH", tc.ld_library_path)],
+            extra_env: &run_env,
             argv: &argv_refs,
         })
         .await;

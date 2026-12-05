@@ -18,14 +18,14 @@ Replaces Rails, Postgres, and Resque queues with an async `tokio` + `axum` orche
 
 ---
 
-## Why FastJudge0 Exists (And What Changed in `v0.6.0` & `v0.5.0`)
+## Why FastJudge0 Exists (And What Changed in `v0.7.0` & `v0.6.0`)
 
 Stock [Judge0](https://github.com/judge0/judge0) recompiles source code from scratch for every test case and pushes every run through Rails → Postgres → Resque → `isolate --init`. Under compiled-language exam bursts (such as 10-case Java submissions) or RLVR evaluation loops, orchestration and duplicate `javac`/`g++` compiles dominate CPU time.
 
 **FastJudge0 eliminates those bottlenecks without giving up kernel sandboxing:**
 - **Compile Once + Refcounted `/dev/shm` Cache:** Identical `(toolchain, language, source_code, compiler_options)` batches compile once with `OnceCell` singleflight deduplication and `Arc` reference-counted cleanup. Compilation timeouts (`TO`), signals (`SG`), and isolate internal errors (`XX`) are never cached.
 - **Two Runtime Profiles:**
-  - `ghcr.io/arbazkhan971/fastjudge0:latest` (`Dockerfile`) — `judge0/judge0:1.13.1` compilers (Python 3.8, Java 13, GCC 9.2, Go 1.13, Rust 1.40, Node 12, PHP 7.4, TS 3.7, SQLite 3.27, Bash 5) on cgroup v1 hosts.
+  - `ghcr.io/arbazkhan971/fastjudge0:latest` (`Dockerfile`) — **All 47 Judge0 `1.13.1` languages natively** (Python 3.8/2.7, Java 13, GCC 7.4/8.3/9.2, Clang 7, Go, Rust, Node, TS, PHP, C# Mono, F#, R, Octave, Kotlin, Scala, Swift, Ruby, Perl, Haskell, SQLite, Bash, Multi-file ID `89`, etc.) on cgroup v1 hosts — zero `UPSTREAM_JUDGE0_URL` required.
   - `ghcr.io/arbazkhan971/fastjudge0:modern` (`Dockerfile.modern`) — **Ubuntu 24.04 + `ioi/isolate` 2.x** with Python 3.12, OpenJDK 21, GCC 13, Go 1.22, Rust 1.75, Node 18, TypeScript, PHP 8.3, and SQLite 3.45.
 
 ---
